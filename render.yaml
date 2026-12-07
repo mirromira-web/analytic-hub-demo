@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: analytic-hub-demo
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: LLM_PROVIDER
+        value: mock
+      - key: EMBEDDING_PROVIDER
+        value: local

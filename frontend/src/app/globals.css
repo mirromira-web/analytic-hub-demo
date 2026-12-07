@@ -1,0 +1,42 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-app: #0b0f19;
+  --bg-surface: #111827;
+  --bg-elevated: #1e293b;
+  --text-primary: #f1f5f9;
+  --text-muted: #94a3b8;
+  --border-subtle: #1e293b;
+  --accent: #6366f1;
+  --radius-ui: 0.75rem;
+  --density-pad: 1rem;
+  --font-scale: 1rem;
+}
+
+html,
+body {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-size: var(--font-scale);
+  min-height: 100vh;
+}
+
+* {
+  border-color: var(--border-subtle);
+}
+
+.ui-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-ui);
+  padding: var(--density-pad);
+}
+
+.prose-ui h1 { font-size: 1.35em; font-weight: 700; margin: 0.6em 0 0.4em; }
+.prose-ui h2 { font-size: 1.15em; font-weight: 600; margin: 0.7em 0 0.35em; }
+.prose-ui h3 { font-size: 1.02em; font-weight: 600; margin: 0.6em 0 0.25em; }
+.prose-ui p { margin: 0.4em 0; line-height: 1.6; }
+.prose-ui ul { list-style: disc; padding-left: 1.25rem; margin: 0.4em 0; }
+.prose-ui code { background: var(--bg-elevated); padding: 0.1rem 0.35rem; border-radius: 0.25rem; font-size: 0.88em; }
