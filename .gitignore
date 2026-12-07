@@ -7,6 +7,7 @@ confluence-sandbox/data/*.db*
 openmetadata-sandbox/data/*.db*
 frontend/node_modules/
 frontend/.next/
+*.tsbuildinfo
 .env
 .env.local
 .DS_Store

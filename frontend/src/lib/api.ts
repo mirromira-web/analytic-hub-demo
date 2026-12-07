@@ -247,6 +247,60 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Visual Annotations (multi-user shared comments)
+  getAnnotations: (authorId?: string) =>
+    request<import("./types").AnnotationsListResponse>(
+      `/api/annotations${authorId ? `?author_id=${encodeURIComponent(authorId)}` : ""}`
+    ),
+  createAnnotation: (payload: {
+    client_id?: string;
+    author_id: string;
+    author_name: string;
+    screen_key: string;
+    screen_label: string;
+    region: "panel" | "header" | "main";
+    region_label: string;
+    target_label: string;
+    rect: { left: number; top: number; width: number; height: number };
+    scroll_at_capture: number;
+    comment: string;
+  }) =>
+    request<import("./types").AnnotationItem>("/api/annotations", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  syncAnnotations: (
+    items: {
+      client_id?: string;
+      author_id: string;
+      author_name: string;
+      screen_key: string;
+      screen_label: string;
+      region: "panel" | "header" | "main";
+      region_label: string;
+      target_label: string;
+      rect: { left: number; top: number; width: number; height: number };
+      scroll_at_capture: number;
+      comment: string;
+    }[]
+  ) =>
+    request<import("./types").AnnotationsListResponse>("/api/annotations/sync", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
+  deleteAnnotation: (id: string) =>
+    request<{ deleted: boolean }>(`/api/annotations/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  clearAnnotations: (opts: { authorId?: string; confirmAll?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts.authorId) params.set("author_id", opts.authorId);
+    if (opts.confirmAll) params.set("confirm_all", "true");
+    return request<{ deleted_count: number }>(`/api/annotations?${params.toString()}`, {
+      method: "DELETE",
+    });
+  },
+
   // Chat-Driven UI Config
   getUIConfig: () => request<import("./types").UIConfigResponse>("/api/ui-config"),
   chatUIConfig: (message: string) =>

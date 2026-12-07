@@ -1,9 +1,51 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { AnnotationItem } from "@/lib/types";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AnnotationAuthorSummary, AnnotationItem } from "@/lib/types";
 
 export const ANNOTATIONS_STORAGE_KEY = "analytic_hub_v10_annotations";
+export const ANNOTATION_AUTHOR_NAME_KEY = "analytic_hub_annotation_author_name";
+export const ANNOTATION_AUTHOR_ID_KEY = "analytic_hub_annotation_author_id";
+
+const AUTHOR_PALETTE = [
+  "#EA580C", // orange
+  "#2563EB", // blue
+  "#7C3AED", // violet
+  "#059669", // emerald
+  "#DB2777", // pink
+  "#0891B2", // cyan
+  "#D97706", // amber
+  "#4F46E5", // indigo
+];
+
+export function getOrCreateAuthorId(): string {
+  if (typeof window === "undefined") return "usr_server";
+  try {
+    const existing = window.localStorage.getItem(ANNOTATION_AUTHOR_ID_KEY);
+    if (existing && existing.trim()) return existing.trim();
+    const created = `usr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    window.localStorage.setItem(ANNOTATION_AUTHOR_ID_KEY, created);
+    return created;
+  } catch {
+    return `usr_${Date.now().toString(36)}`;
+  }
+}
+
+export function loadAuthorName(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.localStorage.getItem(ANNOTATION_AUTHOR_NAME_KEY) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function saveAuthorName(name: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(ANNOTATION_AUTHOR_NAME_KEY, name.trim());
+  } catch {}
+}
 
 export function loadSavedAnnotations(): AnnotationItem[] {
   if (typeof window === "undefined") return [];
@@ -13,6 +55,36 @@ export function loadSavedAnnotations(): AnnotationItem[] {
   } catch {
     return [];
   }
+}
+
+export function getAuthorColor(authorKey: string): string {
+  const s = authorKey || "anon";
+  let hash = 0;
+  for (let i = 0; i < s.length; i += 1) {
+    hash = (hash * 31 + s.charCodeAt(i)) >>> 0;
+  }
+  return AUTHOR_PALETTE[hash % AUTHOR_PALETTE.length];
+}
+
+export function getAuthorInitials(name: string): string {
+  const cleaned = (name || "").trim();
+  if (!cleaned) return "?";
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase();
+}
+
+function formatAnnotationTime(iso?: string | null): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const dd = String(d.getDate()).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mi = String(d.getMinutes()).padStart(2, "0");
+  return `${dd}.${mm} ${hh}:${mi}`;
 }
 
 interface PendingCapture {
@@ -61,7 +133,16 @@ export function VisualAnnotationLayer({
   drawerOpen,
   setDrawerOpen,
   annotations,
-  setAnnotations,
+  authors,
+  currentAuthorId,
+  currentAuthorName,
+  onChangeAuthorName,
+  onCreateAnnotation,
+  onDeleteAnnotation,
+  onClearMyAnnotations,
+  onClearAllAnnotations,
+  onFetchColleagueAnnotations,
+  isSyncing,
   currentScreenKey,
   currentScreenLabel,
   panelVisible,
@@ -72,7 +153,16 @@ export function VisualAnnotationLayer({
   drawerOpen: boolean;
   setDrawerOpen: (v: boolean) => void;
   annotations: AnnotationItem[];
-  setAnnotations: React.Dispatch<React.SetStateAction<AnnotationItem[]>>;
+  authors: AnnotationAuthorSummary[];
+  currentAuthorId: string;
+  currentAuthorName: string;
+  onChangeAuthorName: (name: string) => void;
+  onCreateAnnotation: (draft: Omit<AnnotationItem, "id" | "number" | "serverId" | "createdAt">) => Promise<void>;
+  onDeleteAnnotation: (id: string) => Promise<void>;
+  onClearMyAnnotations: () => Promise<void>;
+  onClearAllAnnotations: () => Promise<void>;
+  onFetchColleagueAnnotations: () => Promise<{ total: number; authorsCount: number }>;
+  isSyncing: boolean;
   currentScreenKey: string;
   currentScreenLabel: string;
   panelVisible: boolean;
@@ -80,6 +170,7 @@ export function VisualAnnotationLayer({
 }) {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const authorInputRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<{
     active: boolean;
     moved: boolean;
@@ -93,7 +184,12 @@ export function VisualAnnotationLayer({
   const [dragRect, setDragRect] = useState<{ left: number; top: number; width: number; height: number } | null>(null);
   const [pendingCapture, setPendingCapture] = useState<PendingCapture | null>(null);
   const [commentText, setCommentText] = useState("");
+  const [authorError, setAuthorError] = useState(false);
+  const [savingComment, setSavingComment] = useState(false);
   const [copyFeedback, setCopyFeedback] = useState(false);
+  const [fetchFeedback, setFetchFeedback] = useState("");
+  const [selectedAuthor, setSelectedAuthor] = useState<"all" | "mine" | string>("all");
+  const [editingDrawerAuthor, setEditingDrawerAuthor] = useState(false);
   const [scrollTick, setScrollTick] = useState(0);
 
   const measureHeader = useCallback(() => {
@@ -127,6 +223,7 @@ export function VisualAnnotationLayer({
       setHoverRect(null);
       setDragRect(null);
       setPendingCapture(null);
+      setAuthorError(false);
     }
   }, [annotateMode]);
 
@@ -136,6 +233,7 @@ export function VisualAnnotationLayer({
         if (pendingCapture) {
           setPendingCapture(null);
           setDragRect(null);
+          setAuthorError(false);
         } else if (annotateMode) {
           setAnnotateMode(false);
         }
@@ -193,52 +291,122 @@ export function VisualAnnotationLayer({
   const openPopoverForCapture = (capture: PendingCapture) => {
     setPendingCapture(capture);
     setCommentText("");
-    setTimeout(() => inputRef.current?.focus(), 20);
+    setAuthorError(false);
+    setTimeout(() => {
+      if (!currentAuthorName.trim()) {
+        authorInputRef.current?.focus();
+      } else {
+        inputRef.current?.focus();
+      }
+    }, 20);
   };
 
-  const savePendingComment = () => {
+  const savePendingComment = async () => {
+    const author = currentAuthorName.trim();
+    if (!author) {
+      setAuthorError(true);
+      authorInputRef.current?.focus();
+      return;
+    }
     const text = commentText.trim();
-    if (!text || !pendingCapture) return;
-    const scrolls = getRegionScrolls();
-    const item: AnnotationItem = {
-      id: `ann_${Date.now()}`,
-      number: annotations.length + 1,
-      screenKey: currentScreenKey,
-      screenLabel: currentScreenLabel,
-      region: pendingCapture.region,
-      regionLabel:
-        pendingCapture.region === "panel"
-          ? "Левая панель"
-          : pendingCapture.region === "header"
-          ? "Шапка"
-          : "Основное окно",
-      targetLabel: pendingCapture.targetLabel,
-      rect: pendingCapture.rect,
-      scrollAtCapture: scrolls[pendingCapture.region] || 0,
-      comment: text,
-    };
-    const next = [...annotations, item];
-    setAnnotations(next);
-    setPendingCapture(null);
-    setDragRect(null);
+    if (!text || !pendingCapture || savingComment) return;
+    setSavingComment(true);
+    try {
+      const scrolls = getRegionScrolls();
+      await onCreateAnnotation({
+        authorId: currentAuthorId,
+        authorName: author,
+        screenKey: currentScreenKey,
+        screenLabel: currentScreenLabel,
+        region: pendingCapture.region,
+        regionLabel:
+          pendingCapture.region === "panel"
+            ? "Левая панель"
+            : pendingCapture.region === "header"
+            ? "Шапка"
+            : "Основное окно",
+        targetLabel: pendingCapture.targetLabel,
+        rect: pendingCapture.rect,
+        scrollAtCapture: scrolls[pendingCapture.region] || 0,
+        comment: text,
+      });
+      setPendingCapture(null);
+      setDragRect(null);
+      setAuthorError(false);
+    } finally {
+      setSavingComment(false);
+    }
   };
 
-  const deleteAnnotation = (id: string) => {
-    setAnnotations((prev) =>
-      prev.filter((a) => a.id !== id).map((a, idx) => ({ ...a, number: idx + 1 }))
-    );
-  };
+  const effectiveAuthors = useMemo<AnnotationAuthorSummary[]>(() => {
+    if (authors.length > 0) return authors;
+    const map = new Map<string, AnnotationAuthorSummary>();
+    for (const a of annotations) {
+      const key = `${a.authorId || "local"}::${a.authorName || "Аноним"}`;
+      const prev = map.get(key);
+      if (!prev) {
+        map.set(key, {
+          authorId: a.authorId || "local",
+          authorName: a.authorName || "Аноним",
+          count: 1,
+          lastAt: a.createdAt || null,
+        });
+      } else {
+        prev.count += 1;
+      }
+    }
+    return Array.from(map.values());
+  }, [authors, annotations]);
 
-  const formattedExportText =
-    annotations.length === 0
-      ? ""
-      : [
-          "Правки по Analytic HUB (v10):",
-          ...annotations.map(
-            (a, idx) =>
-              `${idx + 1}. [Экран: ${a.screenLabel} | ${a.regionLabel} | ${a.targetLabel}] — ${a.comment}`
-          ),
-        ].join("\n");
+  const myAnnotationsCount = useMemo(
+    () => annotations.filter((a) => a.authorId === currentAuthorId).length,
+    [annotations, currentAuthorId]
+  );
+
+  const filteredAnnotations = useMemo(() => {
+    if (selectedAuthor === "all") return annotations;
+    if (selectedAuthor === "mine") {
+      return annotations.filter((a) => a.authorId === currentAuthorId);
+    }
+    return annotations.filter((a) => a.authorId === selectedAuthor);
+  }, [annotations, selectedAuthor, currentAuthorId]);
+
+  const selectedAuthorNameLabel = useMemo(() => {
+    if (selectedAuthor === "all") return "всех коллег";
+    if (selectedAuthor === "mine") return currentAuthorName || "мои";
+    const found = effectiveAuthors.find((u) => u.authorId === selectedAuthor);
+    return found ? found.authorName : "выбранного автора";
+  }, [selectedAuthor, effectiveAuthors, currentAuthorName]);
+
+  const formattedExportText = useMemo(() => {
+    if (filteredAnnotations.length === 0) return "";
+    const byAuthor = new Map<string, { name: string; items: AnnotationItem[] }>();
+    for (const item of filteredAnnotations) {
+      const name = item.authorName || "Аноним";
+      const key = `${item.authorId || name}::${name}`;
+      if (!byAuthor.has(key)) {
+        byAuthor.set(key, { name, items: [] });
+      }
+      byAuthor.get(key)!.items.push(item);
+    }
+    const header =
+      selectedAuthor === "all"
+        ? `Собранные комментарии коллег по Analytic HUB (${filteredAnnotations.length} комм., ${byAuthor.size} авт.):`
+        : `Комментарии по Analytic HUB — ${selectedAuthorNameLabel} (${filteredAnnotations.length}):`;
+    const lines: string[] = [header];
+    for (const group of byAuthor.values()) {
+      lines.push("");
+      lines.push(`=== ${group.name} (${group.items.length} комм.) ===`);
+      group.items.forEach((a, idx) => {
+        const ts = formatAnnotationTime(a.createdAt);
+        const tsPart = ts ? ` (${ts})` : "";
+        lines.push(
+          `${idx + 1}.${tsPart} [Экран: ${a.screenLabel} | ${a.regionLabel} | ${a.targetLabel}] — ${a.comment}`
+        );
+      });
+    }
+    return lines.join("\n");
+  }, [filteredAnnotations, selectedAuthor, selectedAuthorNameLabel]);
 
   const handleCopyAll = async () => {
     if (!formattedExportText) return;
@@ -249,11 +417,46 @@ export function VisualAnnotationLayer({
     setTimeout(() => setCopyFeedback(false), 2000);
   };
 
+  const handleDownloadFile = (ext: "txt" | "json") => {
+    if (filteredAnnotations.length === 0) return;
+    const content =
+      ext === "txt"
+        ? formattedExportText
+        : JSON.stringify(
+            {
+              exported_at: new Date().toISOString(),
+              filter: selectedAuthor,
+              total: filteredAnnotations.length,
+              authors: effectiveAuthors,
+              annotations: filteredAnnotations,
+            },
+            null,
+            2
+          );
+    const blob = new Blob([content], {
+      type: ext === "txt" ? "text/plain;charset=utf-8" : "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `analytic-hub-comments-${new Date().toISOString().slice(0, 10)}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleFetchColleaguesClick = async () => {
+    const res = await onFetchColleagueAnnotations();
+    setFetchFeedback(`✓ Забрано: ${res.total} комм. (${res.authorsCount} коллег)`);
+    setTimeout(() => setFetchFeedback(""), 3200);
+  };
+
   // Compute popover placement safely inside viewport
   const popPos = (() => {
     if (!pendingCapture || typeof window === "undefined") return { left: 20, top: 80 };
-    const popW = 330;
-    const popH = 200;
+    const popW = 350;
+    const popH = 275;
     let left = pendingCapture.rect.left + pendingCapture.rect.width + 12;
     if (left + popW > window.innerWidth - 12) {
       left = Math.max(12, pendingCapture.rect.left - popW - 12);
@@ -269,10 +472,9 @@ export function VisualAnnotationLayer({
   })();
 
   const currentScrolls = typeof document !== "undefined" ? getRegionScrolls() : { panel: 0, main: 0, header: 0 };
-  // Keep scrollTick dependency active for scroll synchronization
   void scrollTick;
 
-  const visibleMarkers = annotations.filter((a) => a.screenKey === currentScreenKey);
+  const visibleMarkers = filteredAnnotations.filter((a) => a.screenKey === currentScreenKey);
 
   return (
     <>
@@ -285,6 +487,8 @@ export function VisualAnnotationLayer({
           if (typeof window !== "undefined" && (top + a.rect.height < 52 || top > window.innerHeight)) {
             return null;
           }
+          const color = getAuthorColor(a.authorId || a.authorName);
+          const initials = getAuthorInitials(a.authorName);
           return (
             <div
               key={a.id}
@@ -293,16 +497,19 @@ export function VisualAnnotationLayer({
                 top: Math.round(top),
                 width: Math.round(a.rect.width),
                 height: Math.round(a.rect.height),
+                borderColor: color,
+                backgroundColor: `${color}1A`,
               }}
-              className="fixed border-2 border-[#EA580C] bg-[#EA580C]/10 rounded-md pointer-events-none"
+              className="fixed border-2 rounded-md pointer-events-none"
             >
               <button
                 type="button"
                 onClick={() => setDrawerOpen(true)}
-                title={`#${a.number}: ${a.comment}`}
-                className="pointer-events-auto absolute -top-3 -left-3 px-1.5 py-0.5 rounded-full bg-[#EA580C] text-white text-[11px] font-bold shadow cursor-pointer hover:scale-105 transition"
+                title={`[${a.authorName || "Аноним"}] #${a.number}: ${a.comment}`}
+                style={{ backgroundColor: color }}
+                className="pointer-events-auto absolute -top-3 -left-3 px-1.5 py-0.5 rounded-full text-white text-[11px] font-bold shadow cursor-pointer hover:scale-105 transition whitespace-nowrap"
               >
-                #{a.number}
+                #{a.number} · {initials}
               </button>
             </div>
           );
@@ -418,7 +625,7 @@ export function VisualAnnotationLayer({
       {pendingCapture && (
         <div
           style={{ left: popPos.left, top: popPos.top }}
-          className="fixed z-[85] w-[330px] max-w-[92vw] bg-white border border-[#EA580C] rounded-xl shadow-2xl p-3.5 space-y-2.5"
+          className="fixed z-[85] w-[350px] max-w-[92vw] bg-white border border-[#EA580C] rounded-xl shadow-2xl p-3.5 space-y-2.5"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
@@ -432,12 +639,40 @@ export function VisualAnnotationLayer({
               onClick={() => {
                 setPendingCapture(null);
                 setDragRect(null);
+                setAuthorError(false);
               }}
               className="text-xs text-[#6B7280] hover:text-[#111827] px-1"
             >
               ✕
             </button>
           </div>
+
+          <div className="space-y-1">
+            <label className="block text-[11px] font-semibold text-[#374151]">
+              Кто оставляет комментарий (имя / роль)
+            </label>
+            <input
+              ref={authorInputRef}
+              type="text"
+              value={currentAuthorName}
+              onChange={(e) => {
+                onChangeAuthorName(e.target.value);
+                if (e.target.value.trim()) setAuthorError(false);
+              }}
+              placeholder="Например: Анна (Системный аналитик)"
+              className={`w-full rounded-lg border px-2.5 py-1.5 text-xs text-[#111827] focus:outline-none ${
+                authorError
+                  ? "border-[#DC2626] bg-[#FEF2F2] focus:border-[#DC2626]"
+                  : "border-[#D1D5DB] focus:border-[#EA580C]"
+              }`}
+            />
+            {authorError && (
+              <div className="text-[11px] font-semibold text-[#DC2626]">
+                Укажите ваше имя, чтобы коллеги видели автора комментария
+              </div>
+            )}
+          </div>
+
           <textarea
             ref={inputRef}
             value={commentText}
@@ -445,10 +680,11 @@ export function VisualAnnotationLayer({
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
                 e.preventDefault();
-                savePendingComment();
+                void savePendingComment();
               } else if (e.key === "Escape") {
                 setPendingCapture(null);
                 setDragRect(null);
+                setAuthorError(false);
               }
             }}
             rows={3}
@@ -456,13 +692,14 @@ export function VisualAnnotationLayer({
             className="w-full rounded-lg border border-[#D1D5DB] focus:border-[#EA580C] focus:outline-none p-2 text-xs text-[#111827]"
           />
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-[#6B7280]">Ctrl+Enter · сохранить</span>
+            <span className="text-[11px] text-[#6B7280]">Ctrl+Enter · сохранить на сервер</span>
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => {
                   setPendingCapture(null);
                   setDragRect(null);
+                  setAuthorError(false);
                 }}
                 className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] text-xs font-semibold text-[#374151] hover:bg-[#F3F4F6]"
               >
@@ -470,109 +707,296 @@ export function VisualAnnotationLayer({
               </button>
               <button
                 type="button"
-                onClick={savePendingComment}
-                className="px-3 py-1.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold hover:opacity-95"
+                disabled={savingComment}
+                onClick={() => void savePendingComment()}
+                className="px-3 py-1.5 rounded-lg bg-[#EA580C] text-white text-xs font-bold hover:opacity-95 disabled:opacity-60"
               >
-                Сохранить
+                {savingComment ? "Сохранение..." : "Сохранить"}
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Comments Summary & Copy-for-Chat Drawer */}
+      {/* Comments Summary & Multi-user Collection Drawer */}
       {drawerOpen && (
-        <aside className="fixed right-0 top-0 bottom-0 w-[400px] max-w-[95vw] z-[90] bg-white border-l border-[#E5E7EB] shadow-2xl flex flex-col">
-          <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB] flex items-center justify-between gap-2">
-            <div>
-              <div className="text-sm font-bold text-[#111827]">
-                Комментарии к интерфейсу ({annotations.length})
+        <aside className="fixed right-0 top-0 bottom-0 w-[440px] max-w-[96vw] z-[90] bg-white border-l border-[#E5E7EB] shadow-2xl flex flex-col">
+          {/* Header */}
+          <div className="px-4 py-3 border-b border-[#E5E7EB] bg-[#F9FAFB] space-y-2.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-sm font-bold text-[#111827]">
+                  Комментарии коллег ({annotations.length} · {effectiveAuthors.length} чел.)
+                </div>
+                <div className="text-[11px] text-[#6B7280]">
+                  Все замечания сохраняются на сервере с указанием автора
+                </div>
               </div>
-              <div className="text-[11px] text-[#6B7280]">Скопируйте сводку и отправьте в чат</div>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setAnnotations([])}
-                className="px-2.5 py-1 rounded-md border border-[#E5E7EB] bg-white text-xs text-[#6B7280] hover:text-[#DC2626]"
-              >
-                Очистить
-              </button>
               <button
                 type="button"
                 onClick={() => setDrawerOpen(false)}
-                className="px-2.5 py-1 rounded-md border border-[#E5E7EB] bg-white text-xs font-semibold text-[#111827]"
+                className="px-2.5 py-1 rounded-md border border-[#E5E7EB] bg-white text-xs font-semibold text-[#111827] hover:bg-[#F3F4F6]"
               >
                 ✕
               </button>
             </div>
+
+            {/* Current Author Identity Pill */}
+            <div className="flex items-center justify-between gap-2 bg-white border border-[#E5E7EB] rounded-lg px-2.5 py-1.5 text-xs">
+              {editingDrawerAuthor ? (
+                <div className="flex items-center gap-1.5 flex-1">
+                  <input
+                    type="text"
+                    value={currentAuthorName}
+                    onChange={(e) => onChangeAuthorName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") setEditingDrawerAuthor(false);
+                    }}
+                    placeholder="Ваше имя / роль"
+                    className="flex-1 rounded border border-[#D1D5DB] px-2 py-0.5 text-xs focus:border-[#2563EB] focus:outline-none"
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setEditingDrawerAuthor(false)}
+                    className="px-2 py-0.5 rounded bg-[#2563EB] text-white text-[11px] font-semibold"
+                  >
+                    ОК
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{ backgroundColor: getAuthorColor(currentAuthorId) }}
+                    />
+                    <span className="text-[#6B7280] shrink-0">Вы:</span>
+                    <span className="font-bold text-[#111827] truncate">
+                      {currentAuthorName.trim() || "Не представились"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditingDrawerAuthor(true)}
+                    className="text-[11px] font-semibold text-[#2563EB] hover:underline shrink-0"
+                  >
+                    {currentAuthorName.trim() ? "Сменить имя" : "Указать имя"}
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Primary Action: Fetch all colleagues' comments + Clear actions */}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={() => void handleFetchColleaguesClick()}
+                className="flex-1 px-3 py-1.5 rounded-lg bg-[#2563EB] text-white text-xs font-bold hover:opacity-95 disabled:opacity-60 whitespace-nowrap"
+              >
+                {isSyncing ? "⏳ Забираю..." : "🔄 Забрать комментарии коллег"}
+              </button>
+              {myAnnotationsCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void onClearMyAnnotations()}
+                  title="Удалить только ваши комментарии"
+                  className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-semibold text-[#6B7280] hover:text-[#DC2626]"
+                >
+                  Очистить мои
+                </button>
+              )}
+              {annotations.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm("Удалить все комментарии всех коллег с сервера?")) {
+                      void onClearAllAnnotations();
+                    }
+                  }}
+                  title="Удалить комментарии всех пользователей"
+                  className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] bg-white text-[11px] font-semibold text-[#6B7280] hover:text-[#DC2626]"
+                >
+                  Очистить все
+                </button>
+              )}
+            </div>
+
+            {fetchFeedback && (
+              <div className="text-[11px] font-bold text-[#059669]">{fetchFeedback}</div>
+            )}
+
+            {/* Per-Author Filter Chips */}
+            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+              <button
+                type="button"
+                onClick={() => setSelectedAuthor("all")}
+                className={`px-2 py-1 rounded-full text-[11px] font-semibold border transition ${
+                  selectedAuthor === "all"
+                    ? "bg-[#111827] text-white border-[#111827]"
+                    : "bg-white text-[#374151] border-[#E5E7EB] hover:bg-[#F3F4F6]"
+                }`}
+              >
+                Все коллеги ({annotations.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedAuthor("mine")}
+                className={`px-2 py-1 rounded-full text-[11px] font-semibold border transition ${
+                  selectedAuthor === "mine"
+                    ? "bg-[#111827] text-white border-[#111827]"
+                    : "bg-white text-[#374151] border-[#E5E7EB] hover:bg-[#F3F4F6]"
+                }`}
+              >
+                Только мои ({myAnnotationsCount})
+              </button>
+              {effectiveAuthors.map((u) => {
+                const color = getAuthorColor(u.authorId || u.authorName);
+                const active = selectedAuthor === u.authorId;
+                return (
+                  <button
+                    key={`${u.authorId}-${u.authorName}`}
+                    type="button"
+                    onClick={() => setSelectedAuthor(active ? "all" : u.authorId)}
+                    style={
+                      active
+                        ? { backgroundColor: color, borderColor: color, color: "#FFFFFF" }
+                        : { borderColor: `${color}66` }
+                    }
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold border transition ${
+                      active ? "" : "bg-white text-[#111827] hover:bg-[#F9FAFB]"
+                    }`}
+                  >
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: active ? "#FFFFFF" : color }}
+                    />
+                    <span className="max-w-[120px] truncate">{u.authorName}</span>
+                    <span className="opacity-80">({u.count})</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
+          {/* Comments List */}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5 bg-[#F8F9FB]">
-            {annotations.length === 0 ? (
+            {filteredAnnotations.length === 0 ? (
               <div className="bg-white border border-[#E5E7EB] rounded-xl p-5 text-center text-xs text-[#6B7280] space-y-2">
                 <div className="font-bold text-[#111827]">Комментариев пока нет</div>
                 <div>
-                  Нажмите <strong>«✎ Комментировать»</strong> вверху, затем кликните по любому элементу или
-                  обведите прямоугольник мышкой.
+                  Нажмите <strong>«✎ Комментировать»</strong> вверху, укажите своё имя и кликните по любому
+                  элементу — либо нажмите <strong>«🔄 Забрать комментарии коллег»</strong>, чтобы загрузить
+                  свежие правки команды.
                 </div>
               </div>
             ) : (
-              annotations.map((a, idx) => (
-                <div key={a.id} className="bg-white border border-[#E5E7EB] rounded-xl p-3 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-bold text-[#EA580C]">
-                      <span className="px-1.5 py-0.5 rounded bg-[#EA580C] text-white text-[11px]">
-                        #{idx + 1}
-                      </span>
-                      <span>{a.regionLabel}</span>
-                    </span>
-                    <div className="flex items-center gap-2">
-                      {a.screenKey !== currentScreenKey && (
+              filteredAnnotations.map((a) => {
+                const color = getAuthorColor(a.authorId || a.authorName);
+                const isMine = a.authorId === currentAuthorId;
+                const timeStr = formatAnnotationTime(a.createdAt);
+                return (
+                  <div key={a.id} className="bg-white border border-[#E5E7EB] rounded-xl p-3 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          style={{ backgroundColor: color }}
+                          className="px-1.5 py-0.5 rounded text-white text-[11px] font-bold shrink-0"
+                        >
+                          #{a.number}
+                        </span>
+                        <span
+                          style={{ color }}
+                          className="font-bold truncate"
+                          title={a.authorName}
+                        >
+                          {a.authorName || "Аноним"}
+                        </span>
+                        {isMine && (
+                          <span className="px-1.5 py-0.5 rounded bg-[#F3F4F6] text-[#4B5563] text-[10px] font-semibold shrink-0">
+                            вы
+                          </span>
+                        )}
+                        {timeStr && (
+                          <span className="text-[10px] text-[#9CA3AF] shrink-0">{timeStr}</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {a.screenKey !== currentScreenKey && (
+                          <button
+                            type="button"
+                            onClick={() => onJumpToScreen(a.screenKey)}
+                            className="text-[#2563EB] font-semibold hover:underline"
+                          >
+                            Перейти
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => onJumpToScreen(a.screenKey)}
-                          className="text-[#2563EB] font-semibold hover:underline"
+                          onClick={() => void onDeleteAnnotation(a.id)}
+                          title="Удалить комментарий"
+                          className="text-[#6B7280] hover:text-[#DC2626] font-bold"
                         >
-                          Перейти
+                          ✕
                         </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => deleteAnnotation(a.id)}
-                        className="text-[#6B7280] hover:text-[#DC2626] font-bold"
-                      >
-                        ✕
-                      </button>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-[#6B7280] truncate">
+                      {a.screenLabel} · {a.regionLabel} · {a.targetLabel}
+                    </div>
+                    <div className="text-xs text-[#111827] font-medium leading-relaxed whitespace-pre-wrap">
+                      {a.comment}
                     </div>
                   </div>
-                  <div className="text-[11px] text-[#6B7280] truncate">
-                    {a.screenLabel} · {a.targetLabel}
-                  </div>
-                  <div className="text-xs text-[#111827] font-medium leading-relaxed">{a.comment}</div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
 
+          {/* Export / Collect Footer */}
           <div className="p-3.5 border-t border-[#E5E7EB] bg-white space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-[#374151]">Готовый текст для вставки в чат:</span>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#374151]">
+                Сводка ({selectedAuthorNameLabel}):
+              </span>
               {copyFeedback && <span className="text-xs font-bold text-[#059669]">✓ Скопировано!</span>}
             </div>
             <textarea
               readOnly
               rows={4}
               value={formattedExportText}
+              placeholder="Здесь появится сгруппированная по коллегам сводка комментариев..."
               className="w-full rounded-lg border border-[#D1D5DB] bg-[#F9FAFB] p-2 text-[11.5px] font-mono text-[#111827]"
             />
-            <button
-              type="button"
-              onClick={handleCopyAll}
-              className="w-full py-2 rounded-lg bg-[#2563EB] text-white text-xs font-bold hover:opacity-95"
-            >
-              📋 Скопировать всё для чата
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={!formattedExportText}
+                onClick={handleCopyAll}
+                className="flex-1 py-2 px-3 rounded-lg bg-[#2563EB] text-white text-xs font-bold hover:opacity-95 disabled:opacity-50"
+              >
+                📋 Скопировать ({filteredAnnotations.length})
+              </button>
+              <button
+                type="button"
+                disabled={filteredAnnotations.length === 0}
+                onClick={() => handleDownloadFile("txt")}
+                title="Скачать сводку текстовым файлом"
+                className="py-2 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs font-semibold text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-50"
+              >
+                ⬇ .txt
+              </button>
+              <button
+                type="button"
+                disabled={filteredAnnotations.length === 0}
+                onClick={() => handleDownloadFile("json")}
+                title="Скачать структурированный JSON со всеми авторами"
+                className="py-2 px-2.5 rounded-lg border border-[#E5E7EB] bg-white text-xs font-semibold text-[#374151] hover:bg-[#F3F4F6] disabled:opacity-50"
+              >
+                ⬇ .json
+              </button>
+            </div>
           </div>
         </aside>
       )}

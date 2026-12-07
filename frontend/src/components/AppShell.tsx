@@ -6,6 +6,7 @@ import { useUIConfig } from "@/context/UIConfigContext";
 import { api, getWsUrl } from "@/lib/api";
 import type {
   ActionProposalItem,
+  AnnotationAuthorSummary,
   AnnotationItem,
   DiagramNotation,
   DocumentItem,
@@ -33,7 +34,10 @@ import { UICustomizerDrawer } from "./UICustomizerDrawer";
 import { UploadSourceModal } from "./UploadSourceModal";
 import {
   ANNOTATIONS_STORAGE_KEY,
+  getOrCreateAuthorId,
+  loadAuthorName,
   loadSavedAnnotations,
+  saveAuthorName,
   VisualAnnotationLayer,
 } from "./VisualAnnotationLayer";
 import { WatchdogView } from "./WatchdogView";
@@ -78,10 +82,15 @@ export function AppShell() {
   const [diagramNotation, setDiagramNotation] = useState<DiagramNotation>("bpmn");
   const [sourceMemory, setSourceMemory] = useState<Record<number, SourceScrollMemory>>({});
 
-  // Visual comments / annotations state
+  // Visual comments / annotations state (multi-user shared)
   const [annotateMode, setAnnotateMode] = useState(false);
   const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
-  const [annotations, setAnnotations] = useState<AnnotationItem[]>(() => loadSavedAnnotations());
+  const [annotations, setAnnotations] = useState<AnnotationItem[]>([]);
+  const [annotationAuthors, setAnnotationAuthors] = useState<AnnotationAuthorSummary[]>([]);
+  const [currentAuthorId, setCurrentAuthorId] = useState<string>("usr_local");
+  const [currentAuthorName, setCurrentAuthorName] = useState<string>("");
+  const [annotationsSyncing, setAnnotationsSyncing] = useState(false);
+  const annotationsLoadedRef = useRef(false);
 
   // Modals & drawers
   const [uiDrawerOpen, setUiDrawerOpen] = useState(false);
@@ -94,10 +103,139 @@ export function AppShell() {
   const prevTotalNewRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!annotationsLoadedRef.current) return;
     try {
       window.localStorage.setItem(ANNOTATIONS_STORAGE_KEY, JSON.stringify(annotations));
     } catch {}
   }, [annotations]);
+
+  const fetchColleagueAnnotations = useCallback(
+    async (explicitAuthorId?: string, explicitAuthorName?: string) => {
+      setAnnotationsSyncing(true);
+      try {
+        const uid = explicitAuthorId || currentAuthorId;
+        const uname = (explicitAuthorName ?? currentAuthorName).trim() || "Аноним";
+        const localItems = loadSavedAnnotations();
+        const unsynced = localItems.filter((item) => !item.serverId && (item.comment || "").trim());
+
+        let data;
+        if (unsynced.length > 0) {
+          data = await api.syncAnnotations(
+            unsynced.map((u) => ({
+              client_id: u.id,
+              author_id: u.authorId || uid,
+              author_name: u.authorName || uname,
+              screen_key: u.screenKey,
+              screen_label: u.screenLabel,
+              region: u.region,
+              region_label: u.regionLabel,
+              target_label: u.targetLabel,
+              rect: u.rect,
+              scroll_at_capture: u.scrollAtCapture || 0,
+              comment: u.comment,
+            }))
+          );
+        } else {
+          data = await api.getAnnotations();
+        }
+        annotationsLoadedRef.current = true;
+        setAnnotations(data.annotations || []);
+        setAnnotationAuthors(data.authors || []);
+        return {
+          total: data.total ?? (data.annotations || []).length,
+          authorsCount: (data.authors || []).length,
+        };
+      } catch {
+        const localFallback = loadSavedAnnotations();
+        annotationsLoadedRef.current = true;
+        setAnnotations(localFallback);
+        return { total: localFallback.length, authorsCount: 0 };
+      } finally {
+        setAnnotationsSyncing(false);
+      }
+    },
+    [currentAuthorId, currentAuthorName]
+  );
+
+  useEffect(() => {
+    const uid = getOrCreateAuthorId();
+    const uname = loadAuthorName();
+    setCurrentAuthorId(uid);
+    setCurrentAuthorName(uname);
+    void fetchColleagueAnnotations(uid, uname);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleChangeAuthorName = useCallback((name: string) => {
+    setCurrentAuthorName(name);
+    saveAuthorName(name);
+  }, []);
+
+  const handleCreateAnnotation = useCallback(
+    async (draft: Omit<AnnotationItem, "id" | "number" | "serverId" | "createdAt">) => {
+      const clientId = `ann_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        await api.createAnnotation({
+          client_id: clientId,
+          author_id: draft.authorId,
+          author_name: draft.authorName,
+          screen_key: draft.screenKey,
+          screen_label: draft.screenLabel,
+          region: draft.region,
+          region_label: draft.regionLabel,
+          target_label: draft.targetLabel,
+          rect: draft.rect,
+          scroll_at_capture: draft.scrollAtCapture,
+          comment: draft.comment,
+        });
+        await fetchColleagueAnnotations(draft.authorId, draft.authorName);
+      } catch {
+        const fallbackItem: AnnotationItem = {
+          ...draft,
+          id: clientId,
+          number: annotations.length + 1,
+          createdAt: new Date().toISOString(),
+        };
+        setAnnotations((prev) => [...prev, fallbackItem]);
+      }
+    },
+    [annotations.length, fetchColleagueAnnotations]
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    async (id: string) => {
+      try {
+        await api.deleteAnnotation(id);
+        await fetchColleagueAnnotations();
+      } catch {
+        setAnnotations((prev) =>
+          prev.filter((a) => a.id !== id).map((a, idx) => ({ ...a, number: idx + 1 }))
+        );
+      }
+    },
+    [fetchColleagueAnnotations]
+  );
+
+  const handleClearMyAnnotations = useCallback(async () => {
+    try {
+      await api.clearAnnotations({ authorId: currentAuthorId });
+      await fetchColleagueAnnotations();
+    } catch {
+      setAnnotations((prev) =>
+        prev.filter((a) => a.authorId !== currentAuthorId).map((a, idx) => ({ ...a, number: idx + 1 }))
+      );
+    }
+  }, [currentAuthorId, fetchColleagueAnnotations]);
+
+  const handleClearAllAnnotations = useCallback(async () => {
+    try {
+      await api.clearAnnotations({ confirmAll: true });
+      await fetchColleagueAnnotations();
+    } catch {
+      setAnnotations([]);
+      setAnnotationAuthors([]);
+    }
+  }, [fetchColleagueAnnotations]);
 
   const loadWorkspace = useCallback(async (recomputeOrder = false) => {
     const [projs, evs, props, docs, graph, deps, al, diags] = await Promise.all([
@@ -685,14 +823,39 @@ export function AppShell() {
           <button
             id="comments-drawer-btn"
             type="button"
-            onClick={() => setCommentsDrawerOpen((v) => !v)}
+            onClick={() => {
+              const nextOpen = !commentsDrawerOpen;
+              setCommentsDrawerOpen(nextOpen);
+              if (nextOpen) {
+                void fetchColleagueAnnotations();
+              }
+            }}
             className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
               annotations.length > 0
                 ? "border-[#EA580C]/50 bg-[#FFF7ED] text-[#9A3412] hover:bg-[#FFEDD5]"
                 : "border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F3F4F6]"
             }`}
           >
-            Комментарии ({annotations.length})
+            {annotationAuthors.length > 0
+              ? `Комментарии (${annotations.length} · ${annotationAuthors.length} чел.)`
+              : `Комментарии (${annotations.length})`}
+          </button>
+
+          <button
+            id="collect-colleague-comments-btn"
+            type="button"
+            disabled={annotationsSyncing}
+            onClick={async () => {
+              const res = await fetchColleagueAnnotations();
+              setCommentsDrawerOpen(true);
+              setLiveToast(
+                `Забраны комментарии коллег: ${res.total} комм. (${res.authorsCount} чел.)`
+              );
+            }}
+            title="Загрузить с сервера все комментарии, оставленные коллегами"
+            className="px-3 py-1.5 rounded-lg border border-[#93C5FD] bg-[#EFF6FF] hover:bg-[#DBEAFE] text-xs font-semibold text-[#1D4ED8] transition disabled:opacity-60"
+          >
+            {annotationsSyncing ? "⏳ Забираю..." : "🔄 Забрать комм. коллег"}
           </button>
 
           <button
@@ -819,7 +982,16 @@ export function AppShell() {
         drawerOpen={commentsDrawerOpen}
         setDrawerOpen={setCommentsDrawerOpen}
         annotations={annotations}
-        setAnnotations={setAnnotations}
+        authors={annotationAuthors}
+        currentAuthorId={currentAuthorId}
+        currentAuthorName={currentAuthorName}
+        onChangeAuthorName={handleChangeAuthorName}
+        onCreateAnnotation={handleCreateAnnotation}
+        onDeleteAnnotation={handleDeleteAnnotation}
+        onClearMyAnnotations={handleClearMyAnnotations}
+        onClearAllAnnotations={handleClearAllAnnotations}
+        onFetchColleagueAnnotations={() => fetchColleagueAnnotations()}
+        isSyncing={annotationsSyncing}
         currentScreenKey={activeScreenKey}
         currentScreenLabel={activeScreenLabel}
         panelVisible={panelPinned || panelHoverOpen}

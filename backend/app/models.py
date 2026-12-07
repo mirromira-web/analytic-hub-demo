@@ -297,3 +297,21 @@ class UIConfigVersion(Base):
     config_json: Mapped[str] = mapped_column(Text)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class UIAnnotation(Base):
+    __tablename__ = "ui_annotations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    client_id: Mapped[str] = mapped_column(String(96), unique=True, index=True)
+    author_id: Mapped[str] = mapped_column(String(64), index=True)
+    author_name: Mapped[str] = mapped_column(String(120), index=True)
+    screen_key: Mapped[str] = mapped_column(String(200))
+    screen_label: Mapped[str] = mapped_column(String(250))
+    region: Mapped[str] = mapped_column(String(32), default="main")
+    region_label: Mapped[str] = mapped_column(String(64), default="Основное окно")
+    target_label: Mapped[str] = mapped_column(String(300), default="")
+    rect_json: Mapped[str] = mapped_column(Text, default="{}")
+    scroll_at_capture: Mapped[float] = mapped_column(Float, default=0.0)
+    comment: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

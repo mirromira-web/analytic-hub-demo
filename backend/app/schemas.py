@@ -263,3 +263,29 @@ class DiagramInsertConfluenceRequest(BaseModel):
     notation_label: str
     svg_html: str
     mermaid: str
+
+
+# --- Multi-user Visual UI Annotations ---
+class AnnotationRect(BaseModel):
+    left: float
+    top: float
+    width: float
+    height: float
+
+
+class AnnotationCreateRequest(BaseModel):
+    client_id: Optional[str] = None
+    author_id: str
+    author_name: str
+    screen_key: str
+    screen_label: str
+    region: Literal["panel", "header", "main"] = "main"
+    region_label: str = "Основное окно"
+    target_label: str = ""
+    rect: AnnotationRect
+    scroll_at_capture: float = 0.0
+    comment: str
+
+
+class AnnotationSyncRequest(BaseModel):
+    items: list[AnnotationCreateRequest] = Field(default_factory=list)

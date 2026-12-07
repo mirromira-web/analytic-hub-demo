@@ -243,7 +243,10 @@ export interface SourceScrollMemory {
 
 export interface AnnotationItem {
   id: string;
+  serverId?: number;
   number: number;
+  authorId: string;
+  authorName: string;
   screenKey: string;
   screenLabel: string;
   region: "panel" | "header" | "main";
@@ -252,6 +255,20 @@ export interface AnnotationItem {
   rect: { left: number; top: number; width: number; height: number };
   scrollAtCapture: number;
   comment: string;
+  createdAt?: string | null;
+}
+
+export interface AnnotationAuthorSummary {
+  authorId: string;
+  authorName: string;
+  count: number;
+  lastAt: string | null;
+}
+
+export interface AnnotationsListResponse {
+  annotations: AnnotationItem[];
+  authors: AnnotationAuthorSummary[];
+  total: number;
 }
 
 export interface GrillingTurnItem {
