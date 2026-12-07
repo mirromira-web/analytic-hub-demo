@@ -50,6 +50,11 @@ export const api = {
     request<import("./types").IncomingEventItem[]>(
       `/api/events${projectId ? `?project_id=${projectId}` : ""}`
     ),
+  setEventRead: (eventId: number, isRead: boolean) =>
+    request<{ id: number; is_read: boolean }>(`/api/events/${eventId}/read`, {
+      method: "PATCH",
+      body: JSON.stringify({ is_read: isRead }),
+    }),
   ingestEvent: (payload: {
     project_id?: number;
     source_type: string;
@@ -66,6 +71,8 @@ export const api = {
   },
   triggerSimulator: (scenarioKey: string) =>
     request<any>(`/api/simulator/trigger/${scenarioKey}`, { method: "POST" }),
+  resetDemo: () =>
+    request<{ reset: boolean }>("/api/simulator/reset-demo", { method: "POST" }),
 
   // Action Proposals
   getProposals: (projectId?: number, status?: string) => {
@@ -103,6 +110,24 @@ export const api = {
     request<import("./types").DocumentItem[]>(
       `/api/documents${projectId !== undefined ? `?project_id=${projectId}` : ""}`
     ),
+  getDocumentTree: (projectId: number) =>
+    request<import("./types").DocumentTreeResponse>(`/api/documents/tree?project_id=${projectId}`),
+  decideDocBlock: (docId: number, blockId: string, decision: "accepted" | "rejected" | null) =>
+    request<import("./types").DocumentItem>(`/api/documents/${docId}/blocks/${encodeURIComponent(blockId)}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    }),
+  acceptAllDocBlocks: (docId: number) =>
+    request<import("./types").DocumentItem>(`/api/documents/${docId}/accept-all`, { method: "POST" }),
+  acceptAllProjectDocBlocks: (projectId: number) =>
+    request<import("./types").DocumentItem[]>(`/api/documents/project/${projectId}/accept-all`, {
+      method: "POST",
+    }),
+  publishDocDirect: (docId: number, payload: { content_md?: string; space_key?: string; version_message?: string } = {}) =>
+    request<import("./types").DocumentItem>(`/api/documents/${docId}/publish-direct`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   createDocument: (payload: {
     project_id: number;
     doc_type: string;
@@ -196,6 +221,31 @@ export const api = {
     ),
   resolveWatchdogAlert: (alertId: number) =>
     request<any>(`/api/watchdog/alerts/${alertId}/resolve`, { method: "POST" }),
+
+  // Diagrams (BPMN 2.0 / UML)
+  getDiagrams: (projectId?: number) =>
+    request<import("./types").ProjectDiagramRecord[]>(
+      `/api/diagrams${projectId !== undefined ? `?project_id=${projectId}` : ""}`
+    ),
+  saveDiagram: (projectId: number, notation: string, payload: { title: string; data: Record<string, any> }) =>
+    request<import("./types").ProjectDiagramRecord>(`/api/diagrams/${projectId}/${notation}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  aiGenerateDiagram: (projectId: number, notation: string, prompt: string) =>
+    request<{ diagram: import("./types").ProjectDiagramRecord; status_message: string }>(
+      `/api/diagrams/${projectId}/${notation}/ai-generate`,
+      { method: "POST", body: JSON.stringify({ prompt }) }
+    ),
+  insertDiagramIntoConfluence: (
+    projectId: number,
+    notation: string,
+    payload: { document_id: number; title: string; notation_label: string; svg_html: string; mermaid: string }
+  ) =>
+    request<any>(`/api/diagrams/${projectId}/${notation}/insert-confluence`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   // Chat-Driven UI Config
   getUIConfig: () => request<import("./types").UIConfigResponse>("/api/ui-config"),

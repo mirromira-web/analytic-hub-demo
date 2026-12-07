@@ -3,16 +3,16 @@
 @tailwind utilities;
 
 :root {
-  --bg-app: #0b0f19;
-  --bg-surface: #111827;
-  --bg-elevated: #1e293b;
-  --text-primary: #f1f5f9;
-  --text-muted: #94a3b8;
-  --border-subtle: #1e293b;
-  --accent: #6366f1;
+  --bg-app: #F8F9FB;
+  --bg-surface: #FFFFFF;
+  --bg-elevated: #F3F4F6;
+  --text-primary: #111827;
+  --text-muted: #6B7280;
+  --border-subtle: #E5E7EB;
+  --accent: #2563EB;
   --radius-ui: 0.75rem;
   --density-pad: 1rem;
-  --font-scale: 1rem;
+  --font-scale: 14px;
 }
 
 html,
@@ -20,7 +20,11 @@ body {
   background-color: var(--bg-app);
   color: var(--text-primary);
   font-size: var(--font-scale);
-  min-height: 100vh;
+  height: 100%;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  -webkit-font-smoothing: antialiased;
 }
 
 * {
@@ -32,6 +36,34 @@ body {
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-ui);
   padding: var(--density-pad);
+}
+
+.drawer-slide {
+  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1), opacity 140ms ease;
+}
+
+@keyframes flashAnchor {
+  0% { background-color: #DBEAFE; }
+  100% { background-color: transparent; }
+}
+
+.para-flash {
+  animation: flashAnchor 950ms ease-out;
+}
+
+@keyframes badgePop {
+  0% { transform: scale(1.18); background-color: #2563EB; color: #FFFFFF; }
+  100% { transform: scale(1); }
+}
+
+.badge-pop {
+  animation: badgePop 320ms ease-out;
+}
+
+.diagram-grid-bg {
+  background-color: #F8FAFC;
+  background-image: radial-gradient(#CBD5E1 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
 .prose-ui h1 { font-size: 1.35em; font-weight: 700; margin: 0.6em 0 0.4em; }

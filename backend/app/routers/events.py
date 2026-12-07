@@ -12,7 +12,7 @@ from ..connectors import demo_simulator
 from ..connectors.file_parser import parse_uploaded_file
 from ..database import get_db
 from ..models import IncomingEvent
-from ..schemas import EventIngestRequest
+from ..schemas import EventIngestRequest, EventReadUpdate
 
 router = APIRouter(tags=["events"])
 
@@ -32,12 +32,25 @@ def list_events(project_id: Optional[int] = Query(default=None), db: Session = D
             "sender": e.sender,
             "participants": json.loads(e.participants_json or "[]"),
             "raw_text": e.raw_text,
+            "metadata": json.loads(e.metadata_json or "{}"),
             "processed_summary": e.processed_summary,
             "status": e.status,
+            "is_read": bool(e.is_read),
             "created_at": e.created_at.isoformat() if e.created_at else None,
         }
         for e in rows
     ]
+
+
+@router.patch("/api/events/{event_id}/read")
+def set_event_read_status(event_id: int, payload: EventReadUpdate, db: Session = Depends(get_db)):
+    ev = db.get(IncomingEvent, event_id)
+    if not ev:
+        raise HTTPException(status_code=404, detail="Event not found")
+    ev.is_read = payload.is_read
+    db.commit()
+    db.refresh(ev)
+    return {"id": ev.id, "is_read": bool(ev.is_read)}
 
 
 @router.post("/api/events/ingest")
@@ -80,3 +93,8 @@ async def trigger_simulator(scenario_key: str, db: Session = Depends(get_db)):
         return await demo_simulator.trigger_demo_scenario(db, scenario_key)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/simulator/reset-demo")
+def reset_demo_state(db: Session = Depends(get_db)):
+    return demo_simulator.reset_demo_workspace_state(db)

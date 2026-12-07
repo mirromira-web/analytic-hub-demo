@@ -21,7 +21,7 @@ def get_active_ui_record(db: Session) -> UIConfigVersion:
     rec = UIConfigVersion(
         version=1,
         prompt="Системный профиль по умолчанию",
-        explanation="Стандартная тёмная тема и порядок вкладок Analyst Workbench.",
+        explanation="Светлая тема Analytic HUB по умолчанию (#F8F9FB / #FFFFFF / #2563EB).",
         config_json=DEFAULT_UI_CONFIG.model_dump_json(),
         is_active=True,
     )
@@ -68,11 +68,11 @@ def _apply_rule_based_ui_patch(current: WorkspaceUIConfig, message: str) -> tupl
     # Accent colors
     color_map = {
         ("изумруд", "зелен", "зелён", "emerald", "green"): ("#10b981", "изумрудный акцент"),
-        ("синий", "голуб", "blue", "sky"): ("#3b82f6", "синий акцент"),
-        ("фиолет", "пурпур", "indigo", "purple", "violet"): ("#8b5cf6", "фиолетовый акцент"),
-        ("оранж", "янтар", "amber", "orange"): ("#f59e0b", "янтарный акцент"),
-        ("красн", "розов", "rose", "red", "crimson"): ("#f43f5e", "рубиновый акцент"),
-        ("бирюз", "циан", "cyan", "teal"): ("#06b6d4", "бирюзовый акцент"),
+        ("синий", "голуб", "blue", "sky"): ("#2563EB", "синий акцент"),
+        ("фиолет", "пурпур", "indigo", "purple", "violet"): ("#4F46E5", "индиго-фиолетовый акцент"),
+        ("оранж", "янтар", "amber", "orange"): ("#EA580C", "оранжевый акцент"),
+        ("красн", "розов", "rose", "red", "crimson"): ("#DC2626", "красный акцент"),
+        ("бирюз", "циан", "cyan", "teal"): ("#0891B2", "бирюзовый акцент"),
     }
     hex_match = re.search(r"#[0-9a-fA-F]{6}", message)
     if hex_match:

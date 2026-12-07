@@ -14,7 +14,7 @@ from .connectors.confluence_connector import confluence_connector
 from .connectors.openmetadata_connector import openmetadata_connector
 from .database import SessionLocal, init_db
 from .llm.client import llm_client
-from .routers import documents, events, grilling, ontology, projects, proposals, ui_config, watchdog
+from .routers import diagrams, documents, events, grilling, ontology, projects, proposals, ui_config, watchdog
 
 
 async def _bootstrap_external_webhooks() -> None:
@@ -66,6 +66,7 @@ app.include_router(ontology.router)
 app.include_router(documents.router)
 app.include_router(grilling.router)
 app.include_router(watchdog.router)
+app.include_router(diagrams.router)
 app.include_router(ui_config.router)
 
 

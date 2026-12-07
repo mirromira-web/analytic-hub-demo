@@ -237,12 +237,117 @@ async def test_grilling_chat_live_copilot_and_ui_customizer(env_setup):
     assert fin["status"] == "completed"
 
     v1 = ui_agent.get_active_ui_config(db)
+    assert v1["config"]["theme"]["preset"] == "light"
+    assert v1["config"]["theme"]["accent_color"] == "#2563EB"
+
     v2 = await ui_agent.apply_chat_ui_request(
-        db, "Сделай светлую компактную тему с изумрудным акцентом и добавь виджет рисков"
+        db, "Сделай тёмную компактную тему с изумрудным акцентом и добавь виджет рисков"
     )
-    assert v2["config"]["theme"]["preset"] == "light"
+    assert v2["config"]["theme"]["preset"] == "dark"
     assert v2["config"]["theme"]["density"] == "compact"
     assert v2["config"]["theme"]["accent_color"] == "#10b981"
 
     rolled = ui_agent.rollback_ui_version(db, v1["version_id"])
-    assert rolled["config"]["theme"]["preset"] == "dark"
+    assert rolled["config"]["theme"]["preset"] == "light"
+
+
+@pytest.mark.asyncio
+async def test_v10_events_read_confluence_tree_and_diagrams(env_setup):
+    from app.connectors.calendar_mock import calendar_provider
+    from app.models import Document, IncomingEvent, ProjectDiagram
+    from app.routers.diagrams import ai_generate_diagram, insert_diagram_into_confluence, save_diagram
+    from app.routers.documents import accept_all_document_blocks, decide_document_block, get_documents_tree
+    from app.routers.events import set_event_read_status
+    from app.schemas import (
+        DiagramAiGenerateRequest,
+        DiagramInsertConfluenceRequest,
+        DiagramSaveRequest,
+        DocBlockDecisionRequest,
+        EventReadUpdate,
+    )
+
+    db, _conf_connector, _conf_app, om_connector, _om_app = env_setup
+    pay = db.scalar(select(Project).where(Project.code == "PAY-2026"))
+    assert pay is not None
+
+    # 1. Event read status toggle
+    unread_ev = db.scalar(
+        select(IncomingEvent).where(IncomingEvent.project_id == pay.id, IncomingEvent.is_read.is_(False))
+    )
+    assert unread_ev is not None
+    read_out = set_event_read_status(unread_ev.id, EventReadUpdate(is_read=True), db)
+    assert read_out["is_read"] is True
+
+    # 2. Multi-page Confluence tree & inline block acceptance
+    tree = get_documents_tree(project_id=pay.id, db=db)
+    assert tree["total_pages"] == 7
+    assert tree["pending_edits"] >= 4
+    first_doc = db.scalar(
+        select(Document).where(Document.project_id == pay.id).order_by(Document.sort_order.asc())
+    )
+    assert first_doc is not None
+    decided = decide_document_block(
+        first_doc.id,
+        "b_pay_sla_2",
+        DocBlockDecisionRequest(decision="accepted"),
+        db=db,
+    )
+    assert decided["pending_edits_count"] == 0
+    assert "99.9%" in decided["content_md"]
+
+    second_doc = db.scalars(
+        select(Document).where(Document.project_id == pay.id).order_by(Document.sort_order.asc())
+    ).all()[1]
+    acc_all = accept_all_document_blocks(second_doc.id, db=db)
+    assert acc_all["pending_edits_count"] == 0
+
+    # 3. BPMN / UML Diagram save, AI generation & insert into Confluence page
+    saved = save_diagram(
+        pay.id,
+        "bpmn",
+        DiagramSaveRequest(title="Updated BPMN", data={"nodes": [{"id": "x1", "label": "Step"}], "edges": []}),
+        db=db,
+    )
+    assert saved["title"] == "Updated BPMN"
+
+    # AI generation for uml_class using OpenMetadata entities
+    from app.routers import diagrams as diagrams_router
+
+    old_om = diagrams_router.openmetadata_connector
+    diagrams_router.openmetadata_connector = om_connector
+    try:
+        ai_res = await ai_generate_diagram(
+            pay.id,
+            "uml_class",
+            DiagramAiGenerateRequest(prompt="Сгенерировать из онтологии OpenMetadata"),
+            db=db,
+        )
+        assert len(ai_res["diagram"]["data"]["nodes"]) >= 3
+    finally:
+        diagrams_router.openmetadata_connector = old_om
+
+    ins_res = insert_diagram_into_confluence(
+        pay.id,
+        "bpmn",
+        DiagramInsertConfluenceRequest(
+            document_id=first_doc.id,
+            title="PAY-2026 BPMN",
+            notation_label="BPMN 2.0",
+            svg_html="<svg></svg>",
+            mermaid="flowchart LR\n  A --> B",
+        ),
+        db=db,
+    )
+    assert len(ins_res["document"]["inserted_diagrams"]) == 1
+    db.refresh(first_doc)
+    assert "```mermaid" in first_doc.content_md
+
+    # 4. Calendar slots include full/partial availability metadata
+    slots = calendar_provider.find_common_slots(
+        db,
+        ["Анна Волкова (PO)", "Игорь Морозов (ИБ)", "Дмитрий Соколов (Архитектор)"],
+        duration_minutes=45,
+    )
+    assert len(slots) == 3
+    assert all("halves" in s and "availability" in s and "status" in s for s in slots)
+    assert db.scalar(select(ProjectDiagram.id).where(ProjectDiagram.project_id == pay.id)) is not None

@@ -1,101 +1,133 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  Activity,
-  Bell,
-  BookOpen,
-  ExternalLink,
-  GitBranch,
-  Inbox,
-  MessageSquareText,
-  Play,
-  Radar,
-  Search,
-  Sparkles,
-} from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Sparkles } from "lucide-react";
 import { useUIConfig } from "@/context/UIConfigContext";
-import { api, CONFLUENCE_URL, getWsUrl, IS_SAME_ORIGIN, OPENMETADATA_URL } from "@/lib/api";
+import { api, getWsUrl } from "@/lib/api";
 import type {
   ActionProposalItem,
+  AnnotationItem,
+  DiagramNotation,
   DocumentItem,
   IncomingEventItem,
   OntologyNodeItem,
+  ProjectDiagramRecord,
   ProjectItem,
-  TabId,
+  SourceScrollMemory,
   WatchdogAlertItem,
   WatchedDependencyItem,
+  WorkspaceView,
 } from "@/lib/types";
-import { CommandCenterView } from "./CommandCenterView";
+import { getProposalToolInfo, getScreenKey, getScreenLabel } from "@/lib/v10Helpers";
+import { ConfluenceTreeEditor } from "./ConfluenceTreeEditor";
 import { CustomWidgetsBar } from "./CustomWidgetsBar";
-import { DocsAndAuditView } from "./DocsAndAuditView";
+import { DiagramEditorView } from "./DiagramEditorView";
+import { EventDetailView } from "./EventDetailView";
 import { GrillingAndInterviewView } from "./GrillingAndInterviewView";
+import { HomeWorkspaceView, ProjectWorkspaceView } from "./HomeWorkspaceView";
+import { LeftProjectsPanel } from "./LeftProjectsPanel";
 import { OntologyGraphView } from "./OntologyGraphView";
+import { AllEventsView, AllTasksView } from "./PaginatedListViews";
+import { TaskToolView } from "./TaskToolView";
 import { UICustomizerDrawer } from "./UICustomizerDrawer";
+import { UploadSourceModal } from "./UploadSourceModal";
+import {
+  ANNOTATIONS_STORAGE_KEY,
+  loadSavedAnnotations,
+  VisualAnnotationLayer,
+} from "./VisualAnnotationLayer";
 import { WatchdogView } from "./WatchdogView";
 
-const TAB_ICONS: Record<TabId, React.ReactNode> = {
-  command: <Inbox className="w-4 h-4" />,
-  ontology: <GitBranch className="w-4 h-4" />,
-  docs: <BookOpen className="w-4 h-4" />,
-  grilling: <MessageSquareText className="w-4 h-4" />,
-  watchdog: <Radar className="w-4 h-4" />,
-};
+function computeEventOrderSnapshot(
+  projects: ProjectItem[],
+  eventsList: IncomingEventItem[]
+): Record<string, number[]> {
+  const map: Record<string, number[]> = {};
+  for (const pr of projects) {
+    const prEvents = eventsList.filter((e) => e.project_id === pr.id);
+    map[pr.code] = [...prEvents]
+      .sort((a, b) => (a.is_read ? 1 : 0) - (b.is_read ? 1 : 0))
+      .map((e) => e.id);
+  }
+  return map;
+}
 
 export function AppShell() {
   const { config } = useUIConfig();
-  const [activeTab, setActiveTab] = useState<TabId>(config.layout.default_tab || "command");
+
+  // Workspace data
   const [projects, setProjects] = useState<ProjectItem[]>([]);
-  const [selectedProjectId, setSelectedProjectId] = useState<number | null>(null);
   const [events, setEvents] = useState<IncomingEventItem[]>([]);
   const [proposals, setProposals] = useState<ActionProposalItem[]>([]);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [nodes, setNodes] = useState<OntologyNodeItem[]>([]);
   const [dependencies, setDependencies] = useState<WatchedDependencyItem[]>([]);
   const [alerts, setAlerts] = useState<WatchdogAlertItem[]>([]);
+  const [diagrams, setDiagrams] = useState<ProjectDiagramRecord[]>([]);
+
+  // Panel & navigation state
+  const [panelPinned, setPanelPinned] = useState(true);
+  const [panelHoverOpen, setPanelHoverOpen] = useState(false);
+  const [expandedProjects, setExpandedProjects] = useState<Set<string>>(() => new Set(["PAY-2026"]));
+  const [eventOrderByProject, setEventOrderByProject] = useState<Record<string, number[]>>({});
+  const [eventSearchQuery, setEventSearchQuery] = useState("");
+  const [eventTypeFilter, setEventTypeFilter] = useState("all");
+
+  const [homeMode, setHomeMode] = useState<"cards" | "tasks">("cards");
+  const [view, setView] = useState<WorkspaceView>({ kind: "home" });
+  const [diagramNotation, setDiagramNotation] = useState<DiagramNotation>("bpmn");
+  const [sourceMemory, setSourceMemory] = useState<Record<number, SourceScrollMemory>>({});
+
+  // Visual comments / annotations state
+  const [annotateMode, setAnnotateMode] = useState(false);
+  const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
+  const [annotations, setAnnotations] = useState<AnnotationItem[]>(() => loadSavedAnnotations());
+
+  // Modals & drawers
   const [uiDrawerOpen, setUiDrawerOpen] = useState(false);
+  const [uploadModalOpen, setUploadModalOpen] = useState(false);
+  const [liveToast, setLiveToast] = useState("");
+  const [badgePopped, setBadgePopped] = useState(false);
 
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchResult, setSearchResult] = useState<{ chunks: any[]; nodes: any[] } | null>(null);
-  const [liveToast, setLiveToast] = useState<string>("");
-  const [simBusy, setSimBusy] = useState(false);
+  const closeHoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const initialOrderCapturedRef = useRef(false);
+  const prevTotalNewRef = useRef<number | null>(null);
 
-  const activeProject = useMemo(
-    () => projects.find((p) => p.id === selectedProjectId) || projects[0] || null,
-    [projects, selectedProjectId]
-  );
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ANNOTATIONS_STORAGE_KEY, JSON.stringify(annotations));
+    } catch {}
+  }, [annotations]);
 
-  const loadWorkspace = useCallback(async (projId?: number) => {
-    const projs = await api.getProjects();
-    setProjects(projs);
-    const pid = projId ?? selectedProjectId ?? projs[0]?.id;
-    if (!pid) return;
-    setSelectedProjectId(pid);
-    const [evs, props, docs, graph, deps, al] = await Promise.all([
-      api.getEvents(pid),
-      api.getProposals(pid),
-      api.getDocuments(pid),
-      api.getOntologyGraph(pid),
-      api.getDependencies(pid),
-      api.getWatchdogAlerts(pid),
+  const loadWorkspace = useCallback(async (recomputeOrder = false) => {
+    const [projs, evs, props, docs, graph, deps, al, diags] = await Promise.all([
+      api.getProjects(),
+      api.getEvents(),
+      api.getProposals(),
+      api.getDocuments(),
+      api.getOntologyGraph(),
+      api.getDependencies(),
+      api.getWatchdogAlerts(),
+      api.getDiagrams(),
     ]);
+    setProjects(projs);
     setEvents(evs);
     setProposals(props);
     setDocuments(docs);
-    setNodes(graph.nodes);
+    setNodes(graph.nodes || []);
     setDependencies(deps);
     setAlerts(al);
-  }, [selectedProjectId]);
+    setDiagrams(diags);
 
-  useEffect(() => {
-    loadWorkspace();
+    if (!initialOrderCapturedRef.current || recomputeOrder) {
+      initialOrderCapturedRef.current = true;
+      setEventOrderByProject(computeEventOrderSnapshot(projs, evs));
+    }
   }, []);
 
   useEffect(() => {
-    if (selectedProjectId) {
-      loadWorkspace(selectedProjectId);
-    }
-  }, [selectedProjectId]);
+    loadWorkspace(true).catch(() => {});
+  }, [loadWorkspace]);
 
   // Global notifications WebSocket
   useEffect(() => {
@@ -107,13 +139,13 @@ export function AppShell() {
           const msg = JSON.parse(evt.data);
           if (msg.type === "watchdog_alert") {
             setLiveToast(`Watchdog: ${msg.payload?.title || "Обнаружено изменение"}`);
-            loadWorkspace();
+            loadWorkspace(false);
           } else if (msg.type === "proposal_created") {
             setLiveToast(`Новое предложение: ${msg.payload?.title || ""}`);
-            loadWorkspace();
+            loadWorkspace(false);
           } else if (msg.type === "confluence_external_edit") {
             setLiveToast(`Внешняя правка в Confluence: ${msg.payload?.title || ""}`);
-            loadWorkspace();
+            loadWorkspace(false);
           }
         } catch {}
       };
@@ -123,324 +155,691 @@ export function AppShell() {
     };
   }, [loadWorkspace]);
 
-  async function handleQuickSearch(e: React.FormEvent) {
-    e.preventDefault();
-    if (!activeProject || !searchQuery.trim()) return;
-    const res = await api.searchContext(activeProject.id, searchQuery.trim());
-    setSearchResult(res);
-  }
+  // Left-edge hover trigger
+  const openHoverPanel = useCallback(() => {
+    if (panelPinned || annotateMode) return;
+    if (closeHoverTimerRef.current) clearTimeout(closeHoverTimerRef.current);
+    setPanelHoverOpen(true);
+  }, [panelPinned, annotateMode]);
 
-  async function handleSimulate(key: string) {
-    setSimBusy(true);
-    try {
-      await api.triggerSimulator(key);
-      await loadWorkspace();
-      if (key === "watchdog_breaking_change") {
-        setActiveTab("watchdog");
-      } else {
-        setActiveTab("command");
+  const scheduleCloseHoverPanel = useCallback(() => {
+    if (panelPinned || annotateMode) return;
+    if (closeHoverTimerRef.current) clearTimeout(closeHoverTimerRef.current);
+    closeHoverTimerRef.current = setTimeout(() => {
+      setPanelHoverOpen(false);
+    }, 180);
+  }, [panelPinned, annotateMode]);
+
+  useEffect(() => {
+    const onMouseMove = (e: MouseEvent) => {
+      if (!panelPinned && !annotateMode && e.clientX <= 12) {
+        openHoverPanel();
       }
-    } finally {
-      setSimBusy(false);
+    };
+    document.addEventListener("mousemove", onMouseMove);
+    return () => document.removeEventListener("mousemove", onMouseMove);
+  }, [panelPinned, annotateMode, openHoverPanel]);
+
+  // Group data by project code
+  const projectByCode = useMemo(() => {
+    const m: Record<string, ProjectItem> = {};
+    for (const p of projects) m[p.code] = p;
+    return m;
+  }, [projects]);
+
+  const eventsByProject = useMemo(() => {
+    const m: Record<string, IncomingEventItem[]> = {};
+    for (const p of projects) m[p.code] = [];
+    for (const ev of events) {
+      const proj = projects.find((p) => p.id === ev.project_id);
+      if (proj) m[proj.code].push(ev);
     }
-  }
+    return m;
+  }, [projects, events]);
 
-  const orderedNav = useMemo(
-    () => [...config.navigation].filter((n) => n.visible).sort((a, b) => a.order - b.order),
-    [config.navigation]
-  );
+  const proposalsByProject = useMemo(() => {
+    const m: Record<string, ActionProposalItem[]> = {};
+    for (const p of projects) m[p.code] = [];
+    for (const prop of proposals) {
+      const proj = projects.find((p) => p.id === prop.project_id);
+      if (proj) m[proj.code].push(prop);
+    }
+    return m;
+  }, [projects, proposals]);
 
-  const pendingCount = proposals.filter((p) => p.status === "pending").length;
-  const openAlertsCount = alerts.filter((a) => a.status === "open").length;
+  const documentsByProject = useMemo(() => {
+    const m: Record<string, DocumentItem[]> = {};
+    for (const p of projects) m[p.code] = [];
+    for (const doc of documents) {
+      const proj = projects.find((p) => p.id === doc.project_id);
+      if (proj) m[proj.code].push(doc);
+    }
+    return m;
+  }, [projects, documents]);
+
+  const nodesByProject = useMemo(() => {
+    const m: Record<string, OntologyNodeItem[]> = {};
+    for (const p of projects) m[p.code] = [];
+    for (const nd of nodes) {
+      const code = nd.project_code || projects.find((p) => p.id === nd.project_id)?.code;
+      if (code && m[code]) m[code].push(nd);
+    }
+    return m;
+  }, [projects, nodes]);
+
+  const totalNew = useMemo(() => events.filter((e) => !e.is_read).length, [events]);
+  const totalTodo = useMemo(() => proposals.filter((p) => p.status === "pending").length, [proposals]);
+
+  useEffect(() => {
+    if (prevTotalNewRef.current !== null && prevTotalNewRef.current !== totalNew) {
+      setBadgePopped(true);
+      const t = setTimeout(() => setBadgePopped(false), 350);
+      prevTotalNewRef.current = totalNew;
+      return () => clearTimeout(t);
+    }
+    prevTotalNewRef.current = totalNew;
+  }, [totalNew]);
+
+  // Navigation handlers
+  const closeHoverIfUnpinned = () => {
+    if (!panelPinned) setPanelHoverOpen(false);
+  };
+
+  const handleOpenEvent = async (projectCode: string, ev: IncomingEventItem) => {
+    // Optimistically mark read WITHOUT reordering rows!
+    if (!ev.is_read) {
+      setEvents((prev) => prev.map((item) => (item.id === ev.id ? { ...item, is_read: true } : item)));
+      api.setEventRead(ev.id, true).catch(() => {});
+    }
+    setView({ kind: "event", projectCode, eventId: ev.id });
+    closeHoverIfUnpinned();
+  };
+
+  const handleMarkEventUnread = async (eventId: number) => {
+    setEvents((prev) => prev.map((item) => (item.id === eventId ? { ...item, is_read: false } : item)));
+    api.setEventRead(eventId, false).catch(() => {});
+  };
+
+  const handleOpenDocPage = (projectCode: string, docId?: number | null) => {
+    setView({ kind: "doc", projectCode, docId: docId ?? null });
+    closeHoverIfUnpinned();
+  };
+
+  const handleOpenDiagram = (
+    projectCode: string,
+    notation: DiagramNotation = diagramNotation,
+    proposalId?: number | null,
+    targetDocId?: number | null
+  ) => {
+    setDiagramNotation(notation);
+    setView({ kind: "diagram", projectCode, notation, proposalId: proposalId ?? null, targetDocId: targetDocId ?? null });
+    closeHoverIfUnpinned();
+  };
+
+  const handleOpenTask = (projectCode: string, prop: ActionProposalItem) => {
+    const info = getProposalToolInfo(prop);
+    if (info.tool === "diagram") {
+      handleOpenDiagram(
+        projectCode,
+        (prop.payload?.diagramNotation as DiagramNotation) || "bpmn",
+        prop.id,
+        null
+      );
+      return;
+    }
+    if (info.tool === "editor") {
+      handleOpenDocPage(projectCode, null);
+      return;
+    }
+    setView({ kind: "task", projectCode, proposalId: prop.id });
+    closeHoverIfUnpinned();
+  };
+
+  const handleNavTool = (nav: string) => {
+    const [tool, code] = nav.split(":");
+    const prEvs = eventsByProject[code] || [];
+    const prProps = proposalsByProject[code] || [];
+    if (tool === "confluence") handleOpenDocPage(code, null);
+    else if (tool === "diagram") handleOpenDiagram(code, diagramNotation, null, null);
+    else if (tool === "ontology") {
+      setView({ kind: "ontology", projectCode: code });
+      closeHoverIfUnpinned();
+    } else if (tool === "grilling") {
+      setView({ kind: "grilling", projectCode: code });
+      closeHoverIfUnpinned();
+    } else if (tool === "watchdog") {
+      setView({ kind: "watchdog", projectCode: code });
+      closeHoverIfUnpinned();
+    } else if (tool === "all_events") {
+      setView({ kind: "all_events", projectCode: code, page: 1, initialFilter: "all" });
+      closeHoverIfUnpinned();
+    } else if (tool === "all_events_unread") {
+      const hasUnread = prEvs.some((e) => !e.is_read);
+      setView({ kind: "all_events", projectCode: code, page: 1, initialFilter: hasUnread ? "unread" : "all" });
+      closeHoverIfUnpinned();
+    } else if (tool === "all_tasks") {
+      setView({ kind: "all_tasks", projectCode: code, page: 1, initialFilter: "all" });
+      closeHoverIfUnpinned();
+    } else if (tool === "all_tasks_open") {
+      const hasOpen = prProps.some((p) => p.status === "pending");
+      setView({ kind: "all_tasks", projectCode: code, page: 1, initialFilter: hasOpen ? "open" : "all" });
+      closeHoverIfUnpinned();
+    }
+  };
+
+  const handleResortOrder = () => {
+    setEventOrderByProject(computeEventOrderSnapshot(projects, events));
+  };
+
+  const handleResetDemo = async () => {
+    await api.resetDemo();
+    await loadWorkspace(true);
+    setSourceMemory({});
+    setEventSearchQuery("");
+    setEventTypeFilter("all");
+    setExpandedProjects(new Set(["PAY-2026"]));
+    setHomeMode("cards");
+    setDiagramNotation("bpmn");
+    setView({ kind: "home" });
+  };
+
+  const handleJumpToAnnotationScreen = (screenKey: string) => {
+    if (screenKey === "home" || screenKey.startsWith("home:")) {
+      setHomeMode(screenKey === "home:tasks" ? "tasks" : "cards");
+      setView({ kind: "home" });
+    } else if (screenKey.startsWith("project:")) {
+      setView({ kind: "project", projectCode: screenKey.slice(8) });
+    } else if (screenKey.startsWith("doc:")) {
+      const [, code, docIdStr] = screenKey.split(":");
+      handleOpenDocPage(code, docIdStr ? Number(docIdStr) : null);
+    } else if (screenKey.startsWith("event:")) {
+      const evId = Number(screenKey.slice(6));
+      const ev = events.find((e) => e.id === evId);
+      const pr = projects.find((p) => p.id === ev?.project_id);
+      if (ev && pr) handleOpenEvent(pr.code, ev);
+    } else if (screenKey.startsWith("task:")) {
+      const pid = Number(screenKey.slice(5));
+      const prop = proposals.find((p) => p.id === pid);
+      const pr = projects.find((p) => p.id === prop?.project_id);
+      if (prop && pr) handleOpenTask(pr.code, prop);
+    } else if (screenKey.startsWith("all_events:")) {
+      setView({ kind: "all_events", projectCode: screenKey.slice(11), page: 1 });
+    } else if (screenKey.startsWith("all_tasks:")) {
+      setView({ kind: "all_tasks", projectCode: screenKey.slice(10), page: 1 });
+    } else if (screenKey.startsWith("diagram:")) {
+      const [, code, notat] = screenKey.split(":");
+      handleOpenDiagram(code, (notat as DiagramNotation) || "bpmn", null, null);
+    } else if (screenKey.startsWith("ontology:")) {
+      setView({ kind: "ontology", projectCode: screenKey.slice(9) });
+    } else if (screenKey.startsWith("grilling:")) {
+      setView({ kind: "grilling", projectCode: screenKey.slice(9) });
+    } else if (screenKey.startsWith("watchdog:")) {
+      setView({ kind: "watchdog", projectCode: screenKey.slice(9) });
+    }
+  };
+
+  const activeProjectCode =
+    view.kind !== "home" ? view.projectCode : projects[0]?.code || "PAY-2026";
+  const activeProject = projectByCode[activeProjectCode] || projects[0] || null;
+  const activeScreenKey = getScreenKey(view, homeMode, diagramNotation);
+  const activeScreenLabel = getScreenLabel(view, homeMode, diagramNotation, documents, events, proposals);
+
+  const renderMainContent = () => {
+    if (projects.length === 0) {
+      return (
+        <div className="max-w-3xl mx-auto py-16 text-center text-sm text-[#6B7280]">
+          Загрузка рабочего пространства Analytic HUB...
+        </div>
+      );
+    }
+
+    if (view.kind === "home") {
+      return (
+        <HomeWorkspaceView
+          projects={projects}
+          eventsByProject={eventsByProject}
+          proposalsByProject={proposalsByProject}
+          homeMode={homeMode}
+          setHomeMode={setHomeMode}
+          onOpenProject={(code) => setView({ kind: "project", projectCode: code })}
+          onOpenAllEvents={(code, pg = 1, initFilter = "all") =>
+            setView({ kind: "all_events", projectCode: code, page: pg, initialFilter: initFilter })
+          }
+          onOpenAllTasks={(code, pg = 1, initFilter = "all") =>
+            setView({ kind: "all_tasks", projectCode: code, page: pg, initialFilter: initFilter })
+          }
+          onOpenTask={handleOpenTask}
+        />
+      );
+    }
+
+    const pr = projectByCode[view.projectCode] || projects[0];
+    if (!pr) return null;
+    const prEvents = eventsByProject[pr.code] || [];
+    const prProps = proposalsByProject[pr.code] || [];
+    const prDocs = documentsByProject[pr.code] || [];
+    const prNodes = nodesByProject[pr.code] || [];
+
+    if (view.kind === "project") {
+      return (
+        <ProjectWorkspaceView
+          project={pr}
+          events={prEvents}
+          proposals={prProps}
+          documents={prDocs}
+          ontologyNodes={prNodes}
+          onGoHome={() => setView({ kind: "home" })}
+          onNavTool={handleNavTool}
+        />
+      );
+    }
+
+    if (view.kind === "doc") {
+      return (
+        <ConfluenceTreeEditor
+          project={pr}
+          documents={prDocs}
+          selectedDocId={view.docId}
+          onSelectDocId={(docId) => setView({ kind: "doc", projectCode: pr.code, docId })}
+          onGoHome={() => setView({ kind: "home" })}
+          onOpenEvent={(evId) => {
+            const ev = events.find((e) => e.id === evId);
+            if (ev) handleOpenEvent(pr.code, ev);
+          }}
+          onOpenDiagramForPage={(code, docId) => handleOpenDiagram(code, diagramNotation, null, docId)}
+          onRefresh={() => loadWorkspace(false)}
+        />
+      );
+    }
+
+    if (view.kind === "all_events") {
+      return (
+        <AllEventsView
+          project={pr}
+          events={prEvents}
+          page={view.page}
+          initialFilter={view.initialFilter || "all"}
+          onPageChange={(pg) => setView({ ...view, page: pg })}
+          onGoHome={() => setView({ kind: "home" })}
+          onOpenEvent={(ev) => handleOpenEvent(pr.code, ev)}
+          onOpenAllTasks={() => setView({ kind: "all_tasks", projectCode: pr.code, page: 1 })}
+        />
+      );
+    }
+
+    if (view.kind === "all_tasks") {
+      return (
+        <AllTasksView
+          project={pr}
+          proposals={prProps}
+          page={view.page}
+          initialFilter={view.initialFilter || "all"}
+          onPageChange={(pg) => setView({ ...view, page: pg })}
+          onGoHome={() => setView({ kind: "home" })}
+          onOpenTask={(prop) => handleOpenTask(pr.code, prop)}
+          onOpenAllEvents={() => setView({ kind: "all_events", projectCode: pr.code, page: 1 })}
+        />
+      );
+    }
+
+    if (view.kind === "event") {
+      const ev = events.find((e) => e.id === view.eventId) || prEvents[0];
+      if (!ev) return null;
+      return (
+        <EventDetailView
+          project={pr}
+          event={ev}
+          documents={prDocs}
+          proposals={prProps}
+          memory={sourceMemory[ev.id] || { collapsed: false, scrollTop: 0, anchorIndex: 0 }}
+          onUpdateMemory={(eid, patch) =>
+            setSourceMemory((prev) => ({
+              ...prev,
+              [eid]: { ...(prev[eid] || { collapsed: false, scrollTop: 0, anchorIndex: 0 }), ...patch },
+            }))
+          }
+          onMarkUnread={handleMarkEventUnread}
+          onGoHome={() => setView({ kind: "home" })}
+          onOpenAllEvents={() => setView({ kind: "all_events", projectCode: pr.code, page: 1 })}
+          onOpenDocPage={handleOpenDocPage}
+          onOpenTask={(prop) => handleOpenTask(pr.code, prop)}
+        />
+      );
+    }
+
+    if (view.kind === "task") {
+      const prop = proposals.find((p) => p.id === view.proposalId) || prProps[0];
+      if (!prop) return null;
+      return (
+        <TaskToolView
+          project={pr}
+          proposal={prop}
+          onGoHome={() => setView({ kind: "home" })}
+          onOpenOntology={() => setView({ kind: "ontology", projectCode: pr.code })}
+          onOpenDiagram={() => handleOpenDiagram(pr.code, diagramNotation, null, null)}
+          onRefresh={() => loadWorkspace(false)}
+        />
+      );
+    }
+
+    if (view.kind === "diagram") {
+      const linkedProp = view.proposalId
+        ? proposals.find((p) => p.id === view.proposalId) || null
+        : null;
+      return (
+        <DiagramEditorView
+          project={pr}
+          projects={projects}
+          documents={prDocs}
+          ontologyNodes={prNodes}
+          diagrams={diagrams}
+          notation={view.notation || diagramNotation}
+          setNotation={(n) => {
+            setDiagramNotation(n);
+            setView({ ...view, notation: n });
+          }}
+          linkedProposal={linkedProp}
+          initialTargetDocId={view.targetDocId}
+          onSelectProjectCode={(code) => handleOpenDiagram(code, view.notation || diagramNotation, null, null)}
+          onGoHome={() => setView({ kind: "home" })}
+          onOpenDocPage={handleOpenDocPage}
+          onRefresh={() => loadWorkspace(false)}
+        />
+      );
+    }
+
+    if (view.kind === "ontology") {
+      return (
+        <OntologyGraphView
+          project={pr}
+          onGoHome={() => setView({ kind: "home" })}
+          onGenerateUmlFromOntology={async (code) => {
+            const targetProj = projectByCode[code];
+            if (targetProj) {
+              await api.aiGenerateDiagram(targetProj.id, "uml_class", "Сгенерировать из онтологии OpenMetadata");
+              await loadWorkspace(false);
+            }
+            handleOpenDiagram(code, "uml_class", null, null);
+          }}
+        />
+      );
+    }
+
+    if (view.kind === "grilling") {
+      return (
+        <GrillingAndInterviewView
+          project={pr}
+          proposals={prProps}
+          onRefresh={() => loadWorkspace(false)}
+          onGoHome={() => setView({ kind: "home" })}
+        />
+      );
+    }
+
+    if (view.kind === "watchdog") {
+      return (
+        <WatchdogView
+          project={pr}
+          events={prEvents}
+          dependencies={dependencies.filter((d) => d.project_id === pr.id)}
+          alerts={alerts.filter((a) => a.project_id === pr.id)}
+          onRefresh={() => loadWorkspace(false)}
+          onGoHome={() => setView({ kind: "home" })}
+          onOpenEvent={(ev) => handleOpenEvent(pr.code, ev)}
+          onOpenConfluence={() => handleOpenDocPage(pr.code, null)}
+          onOpenOntology={() => setView({ kind: "ontology", projectCode: pr.code })}
+          onOpenDiagram={() => handleOpenDiagram(pr.code, diagramNotation, null, null)}
+        />
+      );
+    }
+
+    return null;
+  };
 
   return (
-    <div className="min-h-screen flex bg-app text-primary">
-      {/* Sidebar */}
-      <aside
-        className="shrink-0 bg-surface border-r border-subtle flex flex-col justify-between transition-all duration-200"
-        style={{ width: config.layout.sidebar_collapsed ? 72 : config.layout.sidebar_width }}
+    <div className="bg-app text-primary antialiased h-screen overflow-hidden flex flex-col">
+      {/* Left-Edge Hover Trigger Zone (active when panel is unpinned/hidden) */}
+      {!panelPinned && (
+        <div
+          id="left-edge-hotspot"
+          onMouseEnter={openHoverPanel}
+          className="fixed left-0 top-0 bottom-0 w-4 z-50 flex items-center justify-start group cursor-pointer"
+          title="Наведите мышь сюда без клика, чтобы открыть панель"
+        >
+          <div className="w-1.5 h-24 rounded-r-full bg-[#2563EB]/45 group-hover:bg-[#2563EB] group-hover:w-2 transition-all duration-150" />
+        </div>
+      )}
+
+      {/* Top Header */}
+      <header
+        id="app-top-header"
+        className="shrink-0 z-[80] bg-surface border-b border-subtle px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3 flex-wrap"
       >
-        <div className="p-3 space-y-4">
-          <div className="flex items-center gap-2.5 px-1">
-            <div
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0"
+        <div className="flex items-center gap-3 flex-wrap">
+          <button
+            id="panel-trigger-btn"
+            type="button"
+            onClick={() => {
+              if (panelPinned) {
+                setPanelPinned(false);
+                setPanelHoverOpen(false);
+              } else {
+                setPanelHoverOpen((v) => !v);
+              }
+            }}
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-[#D1D5DB] bg-[#F9FAFB] hover:bg-[#EFF6FF] hover:border-[#93C5FD] text-xs font-semibold text-[#111827] transition"
+          >
+            <span>☰ События и проекты</span>
+            <span className="inline-flex items-center gap-1">
+              <span
+                className={`px-1.5 py-0.5 rounded border font-bold tabular-nums ${
+                  totalNew > 0
+                    ? "bg-[#DBEAFE] text-[#1D4ED8] border-[#60A5FA]"
+                    : "bg-[#F3F4F6] text-[#6B7280] border-[#D1D5DB]"
+                } ${badgePopped ? "badge-pop" : ""}`}
+              >
+                {totalNew > 0 ? `+${totalNew}` : "0"}
+              </span>
+              <span className="px-1.5 py-0.5 rounded bg-[#F3F4F6] text-[#111827] border border-[#D1D5DB] font-bold tabular-nums">
+                {totalTodo}
+              </span>
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setView({ kind: "home" })}
+            className="flex items-center gap-2 hover:opacity-85 text-left"
+            title="Вернуться в основное окно"
+          >
+            <span
+              className="w-6 h-6 rounded-md text-white text-xs font-bold inline-flex items-center justify-center"
               style={{ backgroundColor: "var(--accent)" }}
             >
               AH
-            </div>
-            {!config.layout.sidebar_collapsed && (
-              <div className="min-w-0">
-                <div className="font-bold text-sm truncate">Analytic HUB</div>
-                <div className="text-[11px] text-muted truncate">Единое окно аналитика</div>
-              </div>
-            )}
-          </div>
+            </span>
+            <span className="text-sm font-bold text-[#111827]">Analytic HUB</span>
+          </button>
 
-          {!config.layout.sidebar_collapsed && (
-            <div className="space-y-1">
-              <div className="text-[10px] uppercase tracking-wider text-muted px-1">Проекты</div>
-              {projects.map((p) => (
-                <button
-                  key={p.id}
-                  onClick={() => setSelectedProjectId(p.id)}
-                  className={`w-full text-left px-2.5 py-2 rounded-lg text-xs flex items-center justify-between transition ${
-                    activeProject?.id === p.id ? "bg-elevated font-semibold" : "hover:bg-elevated/50 text-muted"
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="truncate">{p.code}</div>
-                    <div className="text-[10px] text-muted truncate">{p.name}</div>
-                  </div>
-                  <span
-                    className={`w-2 h-2 rounded-full shrink-0 ${
-                      p.health === "red"
-                        ? "bg-rose-500"
-                        : p.health === "yellow"
-                        ? "bg-amber-400"
-                        : "bg-emerald-400"
-                    }`}
-                  />
-                </button>
-              ))}
-            </div>
-          )}
-
-          <nav className="space-y-1">
-            {orderedNav.map((item) => {
-              const badge =
-                item.id === "command"
-                  ? pendingCount
-                  : item.id === "watchdog"
-                  ? openAlertsCount
-                  : 0;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setActiveTab(item.id)}
-                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs transition ${
-                    activeTab === item.id
-                      ? "text-white font-medium"
-                      : "text-muted hover:bg-elevated hover:text-primary"
-                  }`}
-                  style={activeTab === item.id ? { backgroundColor: "var(--accent)" } : undefined}
-                >
-                  <span className="flex items-center gap-2 min-w-0">
-                    {TAB_ICONS[item.id]}
-                    {!config.layout.sidebar_collapsed && <span className="truncate">{item.label}</span>}
-                  </span>
-                  {!config.layout.sidebar_collapsed && badge > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full text-[10px] bg-black/25 font-semibold">
-                      {badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
-          {!config.layout.sidebar_collapsed && config.layout.show_simulator_panel && (
-            <div className="p-2.5 rounded-ui bg-elevated/50 border border-subtle space-y-1.5">
-              <div className="text-[10px] uppercase tracking-wider text-muted font-semibold flex items-center gap-1">
-                <Play className="w-3 h-3 text-accent" /> Демо-симулятор
-              </div>
-              <button
-                onClick={() => handleSimulate("email_meeting_request")}
-                disabled={simBusy}
-                className="w-full text-left text-[11px] px-2 py-1.5 rounded bg-surface hover:bg-accent/20 border border-subtle"
-              >
-                1. Письмо (встреча + риск)
-              </button>
-              <button
-                onClick={() => handleSimulate("call_transcript_ontology")}
-                disabled={simBusy}
-                className="w-full text-left text-[11px] px-2 py-1.5 rounded bg-surface hover:bg-accent/20 border border-subtle"
-              >
-                2. Созвон (SLA + OpenMetadata)
-              </button>
-              <button
-                onClick={() => handleSimulate("watchdog_breaking_change")}
-                disabled={simBusy}
-                className="w-full text-left text-[11px] px-2 py-1.5 rounded bg-surface hover:bg-rose-500/20 border border-subtle"
-              >
-                3. Watchdog Breaking Change
-              </button>
-            </div>
-          )}
-
-          {!config.layout.sidebar_collapsed && (
-            <CustomWidgetsBar
-              widgets={config.custom_widgets}
-              placement="sidebar_bottom"
-              project={activeProject}
-              nodes={nodes}
-              documents={documents}
-              alerts={alerts}
-              proposals={proposals}
-            />
-          )}
+          <span className="hidden xl:inline text-xs text-[#6B7280]">
+            {panelPinned
+              ? "Порядок ленты стабилен при клике · «↻ Обновить порядок» поднимает оставшиеся новые вверх"
+              : "Подведите мышь к левому краю (без клика), чтобы быстро выдвинуть проекты"}
+          </span>
         </div>
 
-        <div className="p-3 border-t border-subtle space-y-1.5">
-          <a
-            href={OPENMETADATA_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-elevated hover:opacity-90 text-xs text-accent"
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            id="annotate-toggle-btn"
+            type="button"
+            onClick={() => setAnnotateMode((v) => !v)}
+            className={
+              annotateMode
+                ? "px-3 py-1.5 rounded-lg border border-[#EA580C] bg-[#EA580C] text-xs font-bold text-white shadow-sm transition"
+                : "px-3 py-1.5 rounded-lg border border-[#FDBA74] bg-[#FFF7ED] hover:bg-[#FFEDD5] text-xs font-bold text-[#C2410C] transition"
+            }
           >
-            <ExternalLink className="w-3.5 h-3.5" />
-            {!config.layout.sidebar_collapsed && (IS_SAME_ORIGIN ? "OpenMetadata" : "OpenMetadata :8585")}
-          </a>
-          <a
-            href={CONFLUENCE_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="w-full flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-elevated hover:opacity-90 text-xs text-accent"
+            {annotateMode ? "✎ Режим комментариев ВКЛ (Готово)" : "✎ Комментировать"}
+          </button>
+
+          <button
+            id="comments-drawer-btn"
+            type="button"
+            onClick={() => setCommentsDrawerOpen((v) => !v)}
+            className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition ${
+              annotations.length > 0
+                ? "border-[#EA580C]/50 bg-[#FFF7ED] text-[#9A3412] hover:bg-[#FFEDD5]"
+                : "border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F3F4F6]"
+            }`}
           >
-            <ExternalLink className="w-3.5 h-3.5" />
-            {!config.layout.sidebar_collapsed && (IS_SAME_ORIGIN ? "Test Confluence" : "Test Confluence :8090")}
-          </a>
+            Комментарии ({annotations.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResortOrder}
+            title="Отсортировать оставшиеся новые события наверх"
+            className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] text-xs font-semibold text-[#374151]"
+          >
+            ↻ Обновить порядок
+          </button>
+
+          <button
+            type="button"
+            onClick={handleResetDemo}
+            className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] text-xs font-semibold text-[#374151]"
+          >
+            ↺ Сбросить демо
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setUiDrawerOpen(true)}
+            className="px-3 py-1.5 rounded-lg border border-[#E5E7EB] bg-white hover:bg-[#F3F4F6] text-xs font-semibold text-[#374151] inline-flex items-center gap-1"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
+            UI в чате
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setUploadModalOpen(true)}
+            className="px-3 py-1.5 rounded-lg text-white text-xs font-semibold hover:opacity-95"
+            style={{ backgroundColor: "var(--accent)" }}
+          >
+            + Загрузить источник
+          </button>
         </div>
-      </aside>
+      </header>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Bar */}
-        <header className="bg-surface border-b border-subtle px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="font-bold text-base truncate">
-                  {activeProject ? `${activeProject.code} · ${activeProject.name}` : "Загрузка..."}
-                </h1>
-                {activeProject && (
-                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-elevated text-muted flex items-center gap-1">
-                    <Activity className="w-3 h-3 text-accent" /> {activeProject.status}
-                  </span>
-                )}
-              </div>
-              {activeProject && <div className="text-xs text-muted truncate">{activeProject.summary}</div>}
-            </div>
-          </div>
+      {/* Workspace Area: Independent Scrolling */}
+      <div className="flex-1 min-h-0 flex relative overflow-hidden">
+        <LeftProjectsPanel
+          projects={projects}
+          eventsByProject={eventsByProject}
+          proposalsByProject={proposalsByProject}
+          eventOrderByProject={eventOrderByProject}
+          expandedProjects={expandedProjects}
+          onToggleProject={(code) =>
+            setExpandedProjects((prev) => {
+              const next = new Set(prev);
+              if (next.has(code)) next.delete(code);
+              else next.add(code);
+              return next;
+            })
+          }
+          panelPinned={panelPinned}
+          panelHoverOpen={panelHoverOpen}
+          onTogglePin={() => {
+            setPanelPinned((v) => !v);
+            setPanelHoverOpen(false);
+          }}
+          onCloseHover={() => setPanelHoverOpen(false)}
+          onPanelMouseEnter={() => {
+            if (closeHoverTimerRef.current) clearTimeout(closeHoverTimerRef.current);
+          }}
+          onPanelMouseLeave={scheduleCloseHoverPanel}
+          eventSearchQuery={eventSearchQuery}
+          setEventSearchQuery={setEventSearchQuery}
+          eventTypeFilter={eventTypeFilter}
+          setEventTypeFilter={setEventTypeFilter}
+          view={view}
+          onOpenEvent={handleOpenEvent}
+          onOpenTask={handleOpenTask}
+          onOpenAllEvents={(code, pg = 1, initFilter = "all") => {
+            setView({ kind: "all_events", projectCode: code, page: pg, initialFilter: initFilter });
+            closeHoverIfUnpinned();
+          }}
+          onOpenAllTasks={(code, pg = 1, initFilter = "all") => {
+            setView({ kind: "all_tasks", projectCode: code, page: pg, initialFilter: initFilter });
+            closeHoverIfUnpinned();
+          }}
+        />
 
-          <div className="flex items-center gap-2.5 flex-wrap">
-            {config.layout.show_quick_search && (
-              <form onSubmit={handleQuickSearch} className="relative">
-                <Search className="w-3.5 h-3.5 text-muted absolute left-2.5 top-2.5" />
-                <input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="GraphRAG поиск..."
-                  className="bg-elevated border border-subtle rounded-lg pl-8 pr-3 py-1.5 text-xs w-56 focus:outline-none focus:ring-1 focus:ring-accent"
-                />
-              </form>
-            )}
-
-            <button
-              onClick={() => setUiDrawerOpen(true)}
-              className="px-3 py-1.5 rounded-lg text-white text-xs font-medium flex items-center gap-1.5 shadow-sm"
-              style={{ backgroundColor: "var(--accent)" }}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              UI в чате
-            </button>
-          </div>
-        </header>
-
-        {/* Body */}
-        <main className="flex-1 p-5 overflow-y-auto space-y-4">
+        <main id="main-canvas" className="flex-1 min-w-0 h-full overflow-y-auto px-4 sm:px-8 py-6 space-y-4">
           {liveToast && (
-            <div className="p-2.5 rounded-ui bg-accent/15 border border-accent/40 text-xs flex items-center justify-between">
-              <span className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-accent" />
-                {liveToast}
-              </span>
-              <button onClick={() => setLiveToast("")} className="text-muted hover:text-primary">
+            <div className="max-w-5xl mx-auto p-2.5 rounded-xl bg-[#EFF6FF] border border-[#93C5FD] text-xs text-[#1E3A8A] flex items-center justify-between">
+              <span>🔔 {liveToast}</span>
+              <button type="button" onClick={() => setLiveToast("")} className="font-bold px-1">
                 ✕
               </button>
             </div>
           )}
 
-          {searchResult && (
-            <div className="ui-card space-y-2 border-accent/50">
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-accent">
-                  Результаты Hybrid GraphRAG по «{searchQuery}» ({searchResult.chunks.length} чанков,{" "}
-                  {searchResult.nodes.length} узлов)
-                </span>
-                <button onClick={() => setSearchResult(null)} className="text-muted hover:text-primary">
-                  Закрыть ✕
-                </button>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-xs">
-                {searchResult.chunks.slice(0, 4).map((ch) => (
-                  <div key={ch.chunk_id} className="p-2 rounded bg-elevated/60 border border-subtle">
-                    <div className="font-semibold text-[11px] text-accent">{ch.source_label}</div>
-                    <div className="text-primary/90 line-clamp-3 mt-0.5">{ch.content}</div>
-                  </div>
-                ))}
-              </div>
+          {config.custom_widgets.length > 0 && (
+            <div className="max-w-5xl mx-auto space-y-2">
+              <CustomWidgetsBar
+                widgets={config.custom_widgets}
+                placement="top_bar"
+                project={activeProject}
+                nodes={nodes}
+                documents={documents}
+                alerts={alerts}
+                proposals={proposals}
+              />
+              <CustomWidgetsBar
+                widgets={config.custom_widgets}
+                placement="dashboard_grid"
+                project={activeProject}
+                nodes={nodes}
+                documents={documents}
+                alerts={alerts}
+                proposals={proposals}
+              />
             </div>
           )}
 
-          <CustomWidgetsBar
-            widgets={config.custom_widgets}
-            placement="top_bar"
-            project={activeProject}
-            nodes={nodes}
-            documents={documents}
-            alerts={alerts}
-            proposals={proposals}
-          />
-
-          <CustomWidgetsBar
-            widgets={config.custom_widgets}
-            placement="dashboard_grid"
-            project={activeProject}
-            nodes={nodes}
-            documents={documents}
-            alerts={alerts}
-            proposals={proposals}
-          />
-
-          {activeTab === "command" && (
-            <CommandCenterView
-              project={activeProject}
-              events={events}
-              proposals={proposals}
-              layoutMode={config.layout.command_layout}
-              onRefresh={() => loadWorkspace()}
-              onOpenDocs={() => setActiveTab("docs")}
-            />
-          )}
-
-          {activeTab === "ontology" && <OntologyGraphView project={activeProject} />}
-
-          {activeTab === "docs" && (
-            <DocsAndAuditView
-              project={activeProject}
-              documents={documents}
-              onRefresh={() => loadWorkspace()}
-              onGoToProposals={() => setActiveTab("command")}
-            />
-          )}
-
-          {activeTab === "grilling" && (
-            <GrillingAndInterviewView project={activeProject} onRefresh={() => loadWorkspace()} />
-          )}
-
-          {activeTab === "watchdog" && (
-            <WatchdogView
-              project={activeProject}
-              dependencies={dependencies}
-              alerts={alerts}
-              onRefresh={() => loadWorkspace()}
-              onGoToProposals={() => setActiveTab("command")}
-            />
-          )}
+          {renderMainContent()}
         </main>
       </div>
 
+      <VisualAnnotationLayer
+        annotateMode={annotateMode}
+        setAnnotateMode={setAnnotateMode}
+        drawerOpen={commentsDrawerOpen}
+        setDrawerOpen={setCommentsDrawerOpen}
+        annotations={annotations}
+        setAnnotations={setAnnotations}
+        currentScreenKey={activeScreenKey}
+        currentScreenLabel={activeScreenLabel}
+        panelVisible={panelPinned || panelHoverOpen}
+        onJumpToScreen={handleJumpToAnnotationScreen}
+      />
+
       <UICustomizerDrawer open={uiDrawerOpen} onClose={() => setUiDrawerOpen(false)} />
+
+      <UploadSourceModal
+        open={uploadModalOpen}
+        projects={projects}
+        defaultProjectId={activeProject?.id}
+        onClose={() => setUploadModalOpen(false)}
+        onIngested={async (projectCode, eventId) => {
+          await loadWorkspace(true);
+          if (eventId) {
+            setView({ kind: "event", projectCode, eventId });
+          }
+        }}
+      />
     </div>
   );
 }

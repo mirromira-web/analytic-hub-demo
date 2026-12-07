@@ -43,6 +43,11 @@ async def list_projects(db: Session = Depends(get_db)):
         events_count = db.scalar(
             select(func.count(IncomingEvent.id)).where(IncomingEvent.project_id == p.id)
         ) or 0
+        unread_events = db.scalar(
+            select(func.count(IncomingEvent.id)).where(
+                IncomingEvent.project_id == p.id, IncomingEvent.is_read.is_(False)
+            )
+        ) or 0
         out.append(
             {
                 "id": p.id,
@@ -57,10 +62,12 @@ async def list_projects(db: Session = Depends(get_db)):
                 "updated_at": p.updated_at.isoformat() if p.updated_at else None,
                 "metrics": {
                     "pending_proposals": pending_props,
+                    "open_tasks": pending_props,
                     "open_alerts": open_alerts,
                     "documents": docs_count,
                     "ontology_nodes": om_counts.get(p.code, 0),
                     "events": events_count,
+                    "unread_events": unread_events,
                 },
             }
         )

@@ -127,6 +127,7 @@ class IncomingEvent(Base):
     metadata_json: Mapped[str] = mapped_column(Text, default="{}")
     processed_summary: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(32), default="processed")
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -160,6 +161,12 @@ class Document(Base):
     confluence_page_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     confluence_version: Mapped[int | None] = mapped_column(Integer, nullable=True)
     confluence_url: Mapped[str] = mapped_column(String(500), default="")
+    folder_name: Mapped[str] = mapped_column(String(160), default="Документация")
+    parent_doc_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_diagram_default: Mapped[bool] = mapped_column(Boolean, default=False)
+    blocks_json: Mapped[str] = mapped_column(Text, default="[]")
+    inserted_diagrams_json: Mapped[str] = mapped_column(Text, default="[]")
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
@@ -266,6 +273,18 @@ class CalendarEvent(Base):
     end_iso: Mapped[str] = mapped_column(String(64))
     is_booked_by_agent: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class ProjectDiagram(Base):
+    __tablename__ = "project_diagrams"
+    __table_args__ = (UniqueConstraint("project_id", "notation", name="uq_project_diagram_notation"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    notation: Mapped[str] = mapped_column(String(32), index=True)  # bpmn | uml_sequence | uml_class | uml_state
+    title: Mapped[str] = mapped_column(String(250), default="")
+    data_json: Mapped[str] = mapped_column(Text, default="{}")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
 class UIConfigVersion(Base):

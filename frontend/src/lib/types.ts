@@ -2,10 +2,12 @@ export type TabId = "command" | "ontology" | "docs" | "grilling" | "watchdog";
 
 export interface ProjectMetrics {
   pending_proposals: number;
+  open_tasks?: number;
   open_alerts: number;
   documents: number;
   ontology_nodes: number;
   events: number;
+  unread_events?: number;
 }
 
 export interface ProjectItem {
@@ -22,6 +24,11 @@ export interface ProjectItem {
   metrics: ProjectMetrics;
 }
 
+export interface EventParagraph {
+  text: string;
+  highlight?: string;
+}
+
 export interface IncomingEventItem {
   id: number;
   project_id: number;
@@ -30,8 +37,17 @@ export interface IncomingEventItem {
   sender: string;
   participants: string[];
   raw_text: string;
+  metadata?: {
+    seed_key?: string;
+    short_title?: string;
+    time_label?: string;
+    paragraphs?: EventParagraph[];
+    conclusions?: string[];
+    [key: string]: any;
+  };
   processed_summary: string;
   status: string;
+  is_read: boolean;
   created_at: string | null;
 }
 
@@ -124,6 +140,30 @@ export interface DocumentFinding {
   section_heading?: string;
 }
 
+export interface DocBlock {
+  id: string;
+  heading: string;
+  type: "plain" | "suggest";
+  text?: string;
+  prefix?: string;
+  delText?: string;
+  insText?: string;
+  suffix?: string;
+  sourceLabel?: string;
+  sourceEventId?: number | null;
+  decision?: "accepted" | "rejected" | null;
+}
+
+export interface InsertedDiagram {
+  id: string;
+  title: string;
+  notation?: string;
+  notationLabel: string;
+  svgHtml: string;
+  mermaid: string;
+  insertedAt: string;
+}
+
 export interface DocumentItem {
   id: number;
   project_id: number;
@@ -136,6 +176,13 @@ export interface DocumentItem {
   confluence_page_id: string | null;
   confluence_version: number | null;
   confluence_url: string;
+  folder_name: string;
+  parent_doc_id: number | null;
+  sort_order: number;
+  is_diagram_default: boolean;
+  blocks: DocBlock[];
+  inserted_diagrams: InsertedDiagram[];
+  pending_edits_count: number;
   last_synced_at: string | null;
   updated_at: string | null;
   latest_review: {
@@ -145,6 +192,66 @@ export interface DocumentItem {
     findings: DocumentFinding[];
     created_at: string | null;
   } | null;
+}
+
+export interface DocumentTreeFolder {
+  name: string;
+  pending_count: number;
+  pages: DocumentItem[];
+}
+
+export interface DocumentTreeResponse {
+  project_id: number;
+  project_code: string;
+  space_key: string;
+  folders: DocumentTreeFolder[];
+  total_pages: number;
+  impacted_pages: number;
+  pending_edits: number;
+}
+
+export type DiagramNotation = "bpmn" | "uml_sequence" | "uml_class" | "uml_state";
+
+export interface ProjectDiagramRecord {
+  id: number;
+  project_id: number;
+  project_code: string;
+  notation: DiagramNotation;
+  title: string;
+  data: Record<string, any>;
+  updated_at: string | null;
+}
+
+export type WorkspaceView =
+  | { kind: "home" }
+  | { kind: "project"; projectCode: string }
+  | { kind: "doc"; projectCode: string; docId?: number | null }
+  | { kind: "event"; projectCode: string; eventId: number }
+  | { kind: "task"; projectCode: string; proposalId: number }
+  | { kind: "all_events"; projectCode: string; page: number; initialFilter?: string }
+  | { kind: "all_tasks"; projectCode: string; page: number; initialFilter?: string }
+  | { kind: "diagram"; projectCode: string; notation?: DiagramNotation; proposalId?: number | null; targetDocId?: number | null }
+  | { kind: "ontology"; projectCode: string }
+  | { kind: "grilling"; projectCode: string }
+  | { kind: "watchdog"; projectCode: string };
+
+export interface SourceScrollMemory {
+  collapsed: boolean;
+  scrollTop: number;
+  anchorIndex: number;
+}
+
+export interface AnnotationItem {
+  id: string;
+  number: number;
+  screenKey: string;
+  screenLabel: string;
+  region: "panel" | "header" | "main";
+  regionLabel: string;
+  targetLabel: string;
+  rect: { left: number; top: number; width: number; height: number };
+  scrollAtCapture: number;
+  comment: string;
 }
 
 export interface GrillingTurnItem {

@@ -6,8 +6,8 @@ import type { UIConfigHistoryItem, UIConfigResponse, WorkspaceUIConfig } from "@
 
 const DEFAULT_CONFIG: WorkspaceUIConfig = {
   theme: {
-    preset: "dark",
-    accent_color: "#6366f1",
+    preset: "light",
+    accent_color: "#2563EB",
     density: "comfortable",
     font_scale: "md",
     border_radius: "rounded",
@@ -15,7 +15,7 @@ const DEFAULT_CONFIG: WorkspaceUIConfig = {
   layout: {
     default_tab: "command",
     sidebar_collapsed: false,
-    sidebar_width: 272,
+    sidebar_width: 420,
     show_simulator_panel: true,
     show_quick_search: true,
     command_layout: "split",
@@ -34,59 +34,60 @@ const PRESET_TOKENS: Record<
   WorkspaceUIConfig["theme"]["preset"],
   { app: string; surface: string; elevated: string; text: string; muted: string; border: string }
 > = {
+  light: {
+    app: "#F8F9FB",
+    surface: "#FFFFFF",
+    elevated: "#F3F4F6",
+    text: "#111827",
+    muted: "#6B7280",
+    border: "#E5E7EB",
+  },
+  sand: {
+    app: "#F7F4ED",
+    surface: "#FFFDF9",
+    elevated: "#EFEAE0",
+    text: "#1F2937",
+    muted: "#6B7280",
+    border: "#E5DEC9",
+  },
+  "high-contrast": {
+    app: "#FFFFFF",
+    surface: "#FFFFFF",
+    elevated: "#F3F4F6",
+    text: "#000000",
+    muted: "#374151",
+    border: "#111827",
+  },
   dark: {
-    app: "#0b0f19",
+    app: "#0B0F19",
     surface: "#111827",
-    elevated: "#1e293b",
-    text: "#f1f5f9",
-    muted: "#94a3b8",
+    elevated: "#1E293B",
+    text: "#F1F5F9",
+    muted: "#94A3B8",
     border: "#263244",
   },
   midnight: {
     app: "#040711",
-    surface: "#0b1120",
+    surface: "#0B1120",
     elevated: "#172036",
-    text: "#e2e8f0",
-    muted: "#8b9dc3",
-    border: "#1e2a45",
-  },
-  light: {
-    app: "#f1f5f9",
-    surface: "#ffffff",
-    elevated: "#e2e8f0",
-    text: "#0f172a",
-    muted: "#475569",
-    border: "#cbd5e1",
-  },
-  sand: {
-    app: "#f5f0e6",
-    surface: "#fffcf5",
-    elevated: "#ebe3d5",
-    text: "#292524",
-    muted: "#78716c",
-    border: "#dfd6c7",
-  },
-  "high-contrast": {
-    app: "#000000",
-    surface: "#0a0a0a",
-    elevated: "#1a1a1a",
-    text: "#ffffff",
-    muted: "#d4d4d4",
-    border: "#525252",
+    text: "#E2E8F0",
+    muted: "#8B9DC3",
+    border: "#1E2A45",
   },
 };
 
 function applyThemeVars(cfg: WorkspaceUIConfig) {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  const tokens = PRESET_TOKENS[cfg.theme.preset] || PRESET_TOKENS.dark;
+  const tokens = PRESET_TOKENS[cfg.theme.preset] || PRESET_TOKENS.light;
+  root.dataset.theme = cfg.theme.preset || "light";
   root.style.setProperty("--bg-app", tokens.app);
   root.style.setProperty("--bg-surface", tokens.surface);
   root.style.setProperty("--bg-elevated", tokens.elevated);
   root.style.setProperty("--text-primary", tokens.text);
   root.style.setProperty("--text-muted", tokens.muted);
   root.style.setProperty("--border-subtle", tokens.border);
-  root.style.setProperty("--accent", cfg.theme.accent_color || "#6366f1");
+  root.style.setProperty("--accent", cfg.theme.accent_color || "#2563EB");
 
   const radiusMap = { sharp: "0.25rem", rounded: "0.75rem", pill: "1.25rem" };
   root.style.setProperty("--radius-ui", radiusMap[cfg.theme.border_radius] || "0.75rem");

@@ -172,8 +172,8 @@ class ProposalRejectRequest(BaseModel):
 
 # --- Chat-Driven Adaptive UI ---
 class ThemeConfig(BaseModel):
-    preset: Literal["dark", "light", "midnight", "sand", "high-contrast"] = "dark"
-    accent_color: str = "#6366f1"
+    preset: Literal["light", "sand", "high-contrast", "dark", "midnight"] = "light"
+    accent_color: str = "#2563EB"
     density: Literal["compact", "comfortable", "spacious"] = "comfortable"
     font_scale: Literal["sm", "md", "lg"] = "md"
     border_radius: Literal["sharp", "rounded", "pill"] = "rounded"
@@ -231,3 +231,35 @@ class WorkspaceUIConfig(BaseModel):
 
 class UIChatRequest(BaseModel):
     message: str
+
+
+# --- v10 Event Read, Confluence Tree Blocks & Diagrams ---
+class EventReadUpdate(BaseModel):
+    is_read: bool
+
+
+class DocBlockDecisionRequest(BaseModel):
+    decision: Optional[Literal["accepted", "rejected"]] = None
+
+
+class DocumentPublishDirectRequest(BaseModel):
+    content_md: Optional[str] = None
+    space_key: Optional[str] = None
+    version_message: str = "Опубликовано из редактора Analytic HUB"
+
+
+class DiagramSaveRequest(BaseModel):
+    title: str
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+class DiagramAiGenerateRequest(BaseModel):
+    prompt: str = ""
+
+
+class DiagramInsertConfluenceRequest(BaseModel):
+    document_id: int
+    title: str
+    notation_label: str
+    svg_html: str
+    mermaid: str
